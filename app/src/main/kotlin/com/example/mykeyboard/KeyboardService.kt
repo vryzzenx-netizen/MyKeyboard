@@ -1,5 +1,7 @@
 package com.example.mykeyboard
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -13,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -24,11 +27,17 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
+import android.widget.Toast
 
 class KeyboardService : InputMethodService() {
 
-    private enum class Layer { LETTERS, NUMBERS, SYMBOLS }
+    private enum class Layer { LETTERS, NUMBERS, SYMBOLS, CLIP }
     private enum class Style { LETTER, SPECIAL, ACCENT }
+
+    private companion object {
+        const val KEY_H = 52   // высота ряда клавиш, dp
+        const val BAR_H = 40   // высота верхней панели, dp
+    }
 
     private var layer = Layer.LETTERS
     private var russian = true
@@ -37,6 +46,10 @@ class KeyboardService : InputMethodService() {
     private lateinit var root: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
     private var preview: PopupWindow? = null
+
+    private val clipHistory = mutableListOf<String>()
+    private val clipboard by lazy { getSystemService(CLIPBOARD_SERVICE) as ClipboardManager }
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { rememberClip() }
 
     private var bgColor = 0
     private var keyColor = 0
@@ -59,6 +72,22 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        try {
+            clipboard.addPrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDestroy() {
+        try {
+            clipboard.removePrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) {
+        }
+        super.onDestroy()
+    }
+
     override fun onCreateInputView(): View {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -74,6 +103,7 @@ class KeyboardService : InputMethodService() {
         layer = if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE)
             Layer.NUMBERS else Layer.LETTERS
         shiftState = 0
+        rememberClip()
         applyBlur()
         if (::root.isInitialized) build()
     }
@@ -133,6 +163,7 @@ class KeyboardService : InputMethodService() {
         updateTheme()
         root.setBackgroundColor(bgColor)
         root.removeAllViews()
+        root.addView(toolbar())
         when (layer) {
             Layer.LETTERS -> buildLetters()
             Layer.NUMBERS -> buildPunct(
@@ -143,8 +174,23 @@ class KeyboardService : InputMethodService() {
                 ), "#+=", Layer.SYMBOLS
             )
             Layer.SYMBOLS -> buildPunct(symbolRows, "123", Layer.NUMBERS)
+            Layer.CLIP -> buildClip()
         }
         root.addView(bottomRow())
+    }
+
+    // Верхняя панель: копировать / вырезать / вставить / выделить всё / история
+    private fun toolbar() = row().apply {
+        val ru = russian
+        addView(key(if (ru) "Копировать" else "Copy", 1.5f, Style.SPECIAL, 13f, false, BAR_H) { copySelected() })
+        addView(key(if (ru) "Вырезать" else "Cut", 1.3f, Style.SPECIAL, 13f, false, BAR_H) { cutSelected() })
+        addView(key(if (ru) "Вставить" else "Paste", 1.3f, Style.SPECIAL, 13f, false, BAR_H) { pasteClip() })
+        addView(key(if (ru) "Всё" else "All", 0.9f, Style.SPECIAL, 13f, false, BAR_H) { selectAll() })
+        val histStyle = if (layer == Layer.CLIP) Style.ACCENT else Style.SPECIAL
+        addView(key("🕘", 0.9f, histStyle, 16f, false, BAR_H) {
+            layer = if (layer == Layer.CLIP) Layer.LETTERS else Layer.CLIP
+            build()
+        })
     }
 
     private fun buildLetters() {
@@ -170,17 +216,55 @@ class KeyboardService : InputMethodService() {
         })
     }
 
+    // История буфера обмена: последние 3 записи, нажатие вставляет текст
+    private fun buildClip() {
+        val items = clipHistory.take(3)
+        for (i in 0 until 3) {
+            val t = items.getOrNull(i)
+            when {
+                t != null -> root.addView(row().apply { addView(clipItem(t)) })
+                i == 0 -> root.addView(row().apply {
+                    addView(key(
+                        if (russian) "Буфер обмена пуст" else "Clipboard is empty",
+                        1f, Style.SPECIAL, 15f
+                    ) { })
+                })
+                else -> root.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(KEY_H)
+                    )
+                })
+            }
+        }
+    }
+
+    private fun clipItem(text: String): Button {
+        val b = key(text.replace("\n", " ").take(80), 1f, Style.LETTER, 15f) {
+            type(text)
+            layer = Layer.LETTERS
+            build()
+        }
+        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        b.maxLines = 1
+        b.ellipsize = TextUtils.TruncateAt.END
+        b.setPadding(dp(18), 0, dp(18), 0)
+        return b
+    }
+
     private fun bottomRow() = row().apply {
         val spaceLabel = if (russian) "пробел" else "space"
         if (layer == Layer.LETTERS) {
-            addView(key("123", 2f, Style.SPECIAL, 16f) { layer = Layer.NUMBERS; build() })
-            addView(key("🌐", 1.5f, Style.SPECIAL, 18f) { russian = !russian; shiftState = 0; build() })
-            addView(key(spaceLabel, 4.5f, Style.LETTER, 16f, true) { type(" ") })
+            addView(key("123", 1.6f, Style.SPECIAL, 16f) { layer = Layer.NUMBERS; build() })
+            addView(key("🌐", 1.2f, Style.SPECIAL, 18f) { russian = !russian; shiftState = 0; build() })
+            addView(key(spaceLabel, 3.6f, Style.LETTER, 16f, true) { type(" ") })
+            addView(symbolKey('?', 1f))
+            addView(symbolKey('!', 1f))
+            addView(key("↵", 1.6f, Style.ACCENT, 22f) { enter() })
         } else {
             addView(key(if (russian) "АБВ" else "ABC", 2f, Style.SPECIAL, 16f) { layer = Layer.LETTERS; build() })
             addView(key(spaceLabel, 6f, Style.LETTER, 16f, true) { type(" ") })
+            addView(key("↵", 2f, Style.ACCENT, 22f) { enter() })
         }
-        addView(key("↵", 2f, Style.ACCENT, 22f) { enter() })
     }
 
     // Ряд букв. Пустые боковые отступы передают касание ближайшей клавише,
@@ -236,6 +320,7 @@ class KeyboardService : InputMethodService() {
         style: Style,
         size: Float = 22f,
         instant: Boolean = false,
+        heightDp: Int = KEY_H,
         onClick: () -> Unit
     ): Button = Button(this).apply {
         text = label
@@ -248,7 +333,6 @@ class KeyboardService : InputMethodService() {
         minimumWidth = 0
         minHeight = 0
         minimumHeight = 0
-        setPadding(0, 0, 0, 0)
         val normal = when (style) {
             Style.LETTER -> keyColor
             Style.SPECIAL -> specialColor
@@ -259,9 +343,11 @@ class KeyboardService : InputMethodService() {
             Style.SPECIAL -> pressedSpecial
             Style.ACCENT -> pressedAccent
         }
-        background = keyBg(normal, pressed)
+        val vIn = if (heightDp < 48) 4 else 5
+        background = keyBg(normal, pressed, vIn)
+        setPadding(0, 0, 0, 0)
         // Клавиша занимает всю свою ячейку: между клавишами нет промежутков.
-        layoutParams = LinearLayout.LayoutParams(0, dp(56), weight)
+        layoutParams = LinearLayout.LayoutParams(0, dp(heightDp), weight)
         setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -288,18 +374,18 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    private fun keyBg(normal: Int, pressed: Int) = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_pressed), face(pressed))
-        addState(intArrayOf(), face(normal))
+    private fun keyBg(normal: Int, pressed: Int, vIn: Int) = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), face(pressed, vIn))
+        addState(intArrayOf(), face(normal, vIn))
     }
 
     // Видимая часть клавиши меньше ячейки: отступы рисуются внутри, а не снаружи.
-    private fun face(color: Int) = InsetDrawable(
+    private fun face(color: Int, vIn: Int) = InsetDrawable(
         GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(8).toFloat()
         },
-        dp(3), dp(5), dp(3), dp(5)
+        dp(3), dp(vIn), dp(3), dp(vIn)
     )
 
     private fun row() = LinearLayout(this).apply {
@@ -308,7 +394,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun spacer(weight: Float, forwardTo: View) = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(0, dp(56), weight)
+        layoutParams = LinearLayout.LayoutParams(0, dp(KEY_H), weight)
         setOnTouchListener { _, e -> forwardTo.dispatchTouchEvent(e); true }
     }
 
@@ -351,6 +437,52 @@ class KeyboardService : InputMethodService() {
         } catch (_: Exception) {
         }
         preview = null
+    }
+
+    // ---------- буфер обмена ----------
+
+    private fun currentClipText(): String? = try {
+        val clip = clipboard.primaryClip
+        if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString() else null
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun rememberClip() {
+        val t = currentClipText() ?: return
+        if (t.isBlank()) return
+        clipHistory.remove(t)
+        clipHistory.add(0, t)
+        while (clipHistory.size > 10) clipHistory.removeAt(clipHistory.size - 1)
+    }
+
+    private fun toast(ru: String, en: String) {
+        Toast.makeText(this, if (russian) ru else en, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copySelected(): Boolean {
+        val sel = currentInputConnection?.getSelectedText(0)
+        if (sel == null || sel.isEmpty()) {
+            toast("Сначала выдели текст", "Select some text first")
+            return false
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("text", sel))
+        rememberClip()
+        if (Build.VERSION.SDK_INT < 33) toast("Скопировано", "Copied")
+        return true
+    }
+
+    private fun cutSelected() {
+        if (copySelected()) currentInputConnection?.commitText("", 1)
+    }
+
+    private fun pasteClip() {
+        val t = currentClipText()
+        if (t.isNullOrEmpty()) toast("Буфер обмена пуст", "Clipboard is empty") else type(t)
+    }
+
+    private fun selectAll() {
+        currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
     }
 
     // ---------- действия ----------
