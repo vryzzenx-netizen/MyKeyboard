@@ -2,10 +2,19 @@ package com.example.mykeyboard
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
@@ -26,8 +35,121 @@ import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+
+// ============================================================
+//  Значки (рисуются кодом, отдельные файлы не нужны)
+// ============================================================
+
+internal enum class Ic { COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE }
+
+internal class IconDrawable(private val kind: Ic, color: Int) : Drawable() {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 1.9f
+        this.color = color
+    }
+    private val path = Path()
+
+    override fun draw(c: Canvas) {
+        val b = bounds
+        if (b.isEmpty) return
+        val s = minOf(b.width(), b.height()) / 24f
+        c.save()
+        c.translate(b.left + (b.width() - 24f * s) / 2f, b.top + (b.height() - 24f * s) / 2f)
+        c.scale(s, s)
+        when (kind) {
+            Ic.COPY -> {
+                c.drawRoundRect(RectF(9f, 9f, 20f, 20f), 2.5f, 2.5f, p)
+                path.reset()
+                path.moveTo(9f, 15f); path.lineTo(6.5f, 15f); path.quadTo(4f, 15f, 4f, 12.5f)
+                path.lineTo(4f, 6.5f); path.quadTo(4f, 4f, 6.5f, 4f); path.lineTo(12.5f, 4f)
+                path.quadTo(15f, 4f, 15f, 6.5f); path.lineTo(15f, 9f)
+                c.drawPath(path, p)
+            }
+            Ic.CUT -> {
+                c.drawCircle(6.5f, 17.5f, 2.8f, p)
+                c.drawCircle(17.5f, 17.5f, 2.8f, p)
+                c.drawLine(8.6f, 15.6f, 17.5f, 4.5f, p)
+                c.drawLine(15.4f, 15.6f, 6.5f, 4.5f, p)
+            }
+            Ic.PASTE -> {
+                c.drawRoundRect(RectF(5f, 5f, 19f, 21f), 3f, 3f, p)
+                c.drawRoundRect(RectF(8.5f, 2.8f, 15.5f, 7.2f), 1.8f, 1.8f, p)
+                c.drawLine(8.5f, 12.5f, 15.5f, 12.5f, p)
+                c.drawLine(8.5f, 16.5f, 13f, 16.5f, p)
+            }
+            Ic.SELECT_ALL -> {
+                p.pathEffect = DashPathEffect(floatArrayOf(3.2f, 2.6f), 0f)
+                c.drawRoundRect(RectF(3.5f, 3.5f, 20.5f, 20.5f), 3f, 3f, p)
+                p.pathEffect = null
+                c.drawLine(8f, 10f, 16f, 10f, p)
+                c.drawLine(8f, 14f, 13.5f, 14f, p)
+            }
+            Ic.HISTORY -> {
+                c.drawCircle(12f, 12f, 8.5f, p)
+                c.drawLine(12f, 7.5f, 12f, 12f, p)
+                c.drawLine(12f, 12f, 15.5f, 14f, p)
+            }
+            Ic.EDIT -> {
+                path.reset()
+                path.moveTo(15f, 5.5f); path.lineTo(18.5f, 9f); path.lineTo(9f, 18.5f)
+                path.lineTo(4.8f, 19.2f); path.lineTo(5.5f, 15f); path.close()
+                c.drawPath(path, p)
+                c.drawLine(12.5f, 8f, 16f, 11.5f, p)
+            }
+            Ic.TRASH -> {
+                c.drawLine(4.5f, 7f, 19.5f, 7f, p)
+                path.reset()
+                path.moveTo(9.5f, 7f); path.lineTo(9.5f, 4.5f); path.lineTo(14.5f, 4.5f); path.lineTo(14.5f, 7f)
+                c.drawPath(path, p)
+                path.reset()
+                path.moveTo(6.5f, 7f); path.lineTo(7.5f, 19f); path.quadTo(7.6f, 20.5f, 9.2f, 20.5f)
+                path.lineTo(14.8f, 20.5f); path.quadTo(16.4f, 20.5f, 16.5f, 19f); path.lineTo(17.5f, 7f)
+                c.drawPath(path, p)
+                c.drawLine(10.5f, 11f, 10.5f, 16.5f, p)
+                c.drawLine(13.5f, 11f, 13.5f, 16.5f, p)
+            }
+            Ic.CHECK -> {
+                path.reset()
+                path.moveTo(5f, 12.5f); path.lineTo(10f, 17.5f); path.lineTo(19f, 7f)
+                c.drawPath(path, p)
+            }
+            Ic.CLOSE -> {
+                c.drawLine(6f, 6f, 18f, 18f, p)
+                c.drawLine(18f, 6f, 6f, 18f, p)
+            }
+        }
+        c.restore()
+    }
+
+    override fun setAlpha(alpha: Int) { p.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { p.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+// Кнопка, которая умеет рисовать значок строго по центру
+internal class IconButton(context: Context) : Button(context) {
+    var icon: Drawable? = null
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val d = icon ?: return
+        val s = (22 * resources.displayMetrics.density).toInt()
+        val l = (width - s) / 2
+        val t = (height - s) / 2
+        d.setBounds(l, t, l + s, t + s)
+        d.draw(canvas)
+    }
+}
+
+// ============================================================
+//  Клавиатура
+// ============================================================
 
 class KeyboardService : InputMethodService() {
 
@@ -47,10 +169,19 @@ class KeyboardService : InputMethodService() {
     private val handler = Handler(Looper.getMainLooper())
     private var preview: PopupWindow? = null
 
+    // буфер обмена
     private val clipHistory = mutableListOf<String>()
+    private var blockedClip: String? = null
     private val clipboard by lazy { getSystemService(CLIPBOARD_SERVICE) as ClipboardManager }
-    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { rememberClip() }
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { rememberClip(true) }
 
+    // редактирование записи буфера
+    private var editIndex = -1
+    private val editBuf = StringBuilder()
+    private var editView: TextView? = null
+    private val editing get() = editIndex >= 0
+
+    // цвета
     private var bgColor = 0
     private var keyColor = 0
     private var specialColor = 0
@@ -74,17 +205,11 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
-        try {
-            clipboard.addPrimaryClipChangedListener(clipListener)
-        } catch (_: Exception) {
-        }
+        try { clipboard.addPrimaryClipChangedListener(clipListener) } catch (_: Exception) { }
     }
 
     override fun onDestroy() {
-        try {
-            clipboard.removePrimaryClipChangedListener(clipListener)
-        } catch (_: Exception) {
-        }
+        try { clipboard.removePrimaryClipChangedListener(clipListener) } catch (_: Exception) { }
         super.onDestroy()
     }
 
@@ -103,7 +228,9 @@ class KeyboardService : InputMethodService() {
         layer = if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE)
             Layer.NUMBERS else Layer.LETTERS
         shiftState = 0
-        rememberClip()
+        editIndex = -1
+        editBuf.setLength(0)
+        rememberClip(false)
         applyBlur()
         if (::root.isInitialized) build()
     }
@@ -163,7 +290,12 @@ class KeyboardService : InputMethodService() {
         updateTheme()
         root.setBackgroundColor(bgColor)
         root.removeAllViews()
-        root.addView(toolbar())
+        editView = null
+
+        // Панель буфера обмена: только на цифрах/символах/в истории
+        if (editing) root.addView(editBar())
+        else if (layer != Layer.LETTERS) root.addView(toolbar())
+
         when (layer) {
             Layer.LETTERS -> buildLetters()
             Layer.NUMBERS -> buildPunct(
@@ -181,16 +313,40 @@ class KeyboardService : InputMethodService() {
 
     // Верхняя панель: копировать / вырезать / вставить / выделить всё / история
     private fun toolbar() = row().apply {
-        val ru = russian
-        addView(key(if (ru) "Копировать" else "Copy", 1.5f, Style.SPECIAL, 13f, false, BAR_H) { copySelected() })
-        addView(key(if (ru) "Вырезать" else "Cut", 1.3f, Style.SPECIAL, 13f, false, BAR_H) { cutSelected() })
-        addView(key(if (ru) "Вставить" else "Paste", 1.3f, Style.SPECIAL, 13f, false, BAR_H) { pasteClip() })
-        addView(key(if (ru) "Всё" else "All", 0.9f, Style.SPECIAL, 13f, false, BAR_H) { selectAll() })
-        val histStyle = if (layer == Layer.CLIP) Style.ACCENT else Style.SPECIAL
-        addView(key("🕘", 0.9f, histStyle, 16f, false, BAR_H) {
-            layer = if (layer == Layer.CLIP) Layer.LETTERS else Layer.CLIP
+        addView(iconKey(Ic.COPY, 1f, Style.SPECIAL, BAR_H) { copySelected() })
+        addView(iconKey(Ic.CUT, 1f, Style.SPECIAL, BAR_H) { cutSelected() })
+        addView(iconKey(Ic.PASTE, 1f, Style.SPECIAL, BAR_H) { pasteClip() })
+        addView(iconKey(Ic.SELECT_ALL, 1f, Style.SPECIAL, BAR_H) { selectAll() })
+        val st = if (layer == Layer.CLIP) Style.ACCENT else Style.SPECIAL
+        addView(iconKey(Ic.HISTORY, 1f, st, BAR_H) {
+            layer = if (layer == Layer.CLIP) Layer.NUMBERS else Layer.CLIP
             build()
         })
+    }
+
+    // Панель редактирования записи буфера
+    private fun editBar() = row().apply {
+        val tv = TextView(this@KeyboardService).apply {
+            textSize = 15f
+            setTextColor(textColor)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.START
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(14), 0, dp(14), 0)
+            background = GradientDrawable().apply {
+                setColor(keyColor)
+                cornerRadius = dp(8).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(BAR_H), 4f).apply {
+                setMargins(dp(3), dp(4), dp(3), dp(4))
+            }
+        }
+        editView = tv
+        refreshEdit()
+        addView(tv)
+        addView(iconKey(Ic.PASTE, 1f, Style.SPECIAL, BAR_H) { pasteClip() })
+        addView(iconKey(Ic.CLOSE, 1f, Style.SPECIAL, BAR_H) { finishEdit(false) })
+        addView(iconKey(Ic.CHECK, 1f, Style.ACCENT, BAR_H) { finishEdit(true) })
     }
 
     private fun buildLetters() {
@@ -216,39 +372,44 @@ class KeyboardService : InputMethodService() {
         })
     }
 
-    // История буфера обмена: последние 3 записи, нажатие вставляет текст
+    // История буфера: прокручиваемый список. Нажатие на текст вставляет его,
+    // карандаш редактирует, корзина удаляет.
     private fun buildClip() {
-        val items = clipHistory.take(3)
-        for (i in 0 until 3) {
-            val t = items.getOrNull(i)
-            when {
-                t != null -> root.addView(row().apply { addView(clipItem(t)) })
-                i == 0 -> root.addView(row().apply {
-                    addView(key(
-                        if (russian) "Буфер обмена пуст" else "Clipboard is empty",
-                        1f, Style.SPECIAL, 15f
-                    ) { })
-                })
-                else -> root.addView(View(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, dp(KEY_H)
-                    )
-                })
-            }
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(KEY_H * 3)
+            )
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
         }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (clipHistory.isEmpty()) {
+            list.addView(row().apply {
+                addView(key(
+                    if (russian) "Буфер обмена пуст" else "Clipboard is empty",
+                    1f, Style.SPECIAL, 15f
+                ) { })
+            })
+        } else {
+            clipHistory.forEachIndexed { i, t -> list.addView(clipRow(i, t)) }
+        }
+        scroll.addView(list)
+        root.addView(scroll)
     }
 
-    private fun clipItem(text: String): Button {
-        val b = key(text.replace("\n", " ").take(80), 1f, Style.LETTER, 15f) {
+    private fun clipRow(index: Int, text: String) = row().apply {
+        val main = key(text.replace("\n", " ").take(80), 5f, Style.LETTER, 15f) {
             type(text)
             layer = Layer.LETTERS
             build()
         }
-        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        b.maxLines = 1
-        b.ellipsize = TextUtils.TruncateAt.END
-        b.setPadding(dp(18), 0, dp(18), 0)
-        return b
+        main.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        main.maxLines = 1
+        main.ellipsize = TextUtils.TruncateAt.END
+        main.setPadding(dp(18), 0, dp(18), 0)
+        addView(main)
+        addView(iconKey(Ic.EDIT, 1f, Style.SPECIAL) { startEdit(index) })
+        addView(iconKey(Ic.TRASH, 1f, Style.SPECIAL) { deleteClip(index) })
     }
 
     private fun bottomRow() = row().apply {
@@ -256,9 +417,9 @@ class KeyboardService : InputMethodService() {
         if (layer == Layer.LETTERS) {
             addView(key("123", 1.6f, Style.SPECIAL, 16f) { layer = Layer.NUMBERS; build() })
             addView(key("🌐", 1.2f, Style.SPECIAL, 18f) { russian = !russian; shiftState = 0; build() })
-            addView(key(spaceLabel, 3.6f, Style.LETTER, 16f, true) { type(" ") })
-            addView(symbolKey('?', 1f))
-            addView(symbolKey('!', 1f))
+            addView(key(spaceLabel, 4.6f, Style.LETTER, 16f, true) { type(" ") })
+            // Одна клавиша: касание даёт «?», удержание даёт «!»
+            addView(key("?", 1f, Style.LETTER, 22f, altLabel = "!", onLong = { type("!") }) { type("?") })
             addView(key("↵", 1.6f, Style.ACCENT, 22f) { enter() })
         } else {
             addView(key(if (russian) "АБВ" else "ABC", 2f, Style.SPECIAL, 16f) { layer = Layer.LETTERS; build() })
@@ -312,8 +473,22 @@ class KeyboardService : InputMethodService() {
         return b
     }
 
+    // Клавиша со значком по центру
+    private fun iconKey(
+        kind: Ic,
+        weight: Float,
+        style: Style,
+        heightDp: Int = KEY_H,
+        onClick: () -> Unit
+    ): IconButton {
+        val b = key("", weight, style, 14f, false, heightDp) { onClick() }
+        b.icon = IconDrawable(kind, if (style == Style.ACCENT) Color.WHITE else textColor)
+        return b
+    }
+
     // instant = true: символ вводится в момент касания (быстро и без промахов).
     // instant = false: действие срабатывает при отпускании (для переключателей).
+    // altLabel/onLong: удержание клавиши (≈0,35 с) даёт запасной символ.
     private fun key(
         label: String,
         weight: Float,
@@ -321,8 +496,17 @@ class KeyboardService : InputMethodService() {
         size: Float = 22f,
         instant: Boolean = false,
         heightDp: Int = KEY_H,
+        altLabel: String? = null,
+        onLong: (() -> Unit)? = null,
         onClick: () -> Unit
-    ): Button = Button(this).apply {
+    ): IconButton = IconButton(this).apply {
+        val btn = this
+        var longPressed = false
+        val longRunnable = Runnable {
+            longPressed = true
+            feedback(btn)
+            if (altLabel != null) showPreview(btn, altLabel)
+        }
         text = label
         isAllCaps = false
         textSize = size
@@ -353,20 +537,28 @@ class KeyboardService : InputMethodService() {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
                     feedback(v)
+                    longPressed = false
                     if (instant) {
                         if (style == Style.LETTER && label.length == 1) showPreview(v, label)
                         onClick()
+                    } else if (altLabel != null) {
+                        showPreview(v, label)
+                        handler.postDelayed(longRunnable, 350)
                     }
                 }
                 MotionEvent.ACTION_UP -> {
                     v.isPressed = false
+                    handler.removeCallbacks(longRunnable)
                     hidePreview()
                     val inside = e.x >= 0f && e.x <= v.width.toFloat() &&
                         e.y >= 0f && e.y <= v.height.toFloat()
-                    if (!instant && inside) onClick()
+                    if (!instant && inside) {
+                        if (longPressed && onLong != null) onLong() else onClick()
+                    }
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
+                    handler.removeCallbacks(longRunnable)
                     hidePreview()
                 }
             }
@@ -432,10 +624,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun hidePreview() {
-        try {
-            preview?.dismiss()
-        } catch (_: Exception) {
-        }
+        try { preview?.dismiss() } catch (_: Exception) { }
         preview = null
     }
 
@@ -448,12 +637,16 @@ class KeyboardService : InputMethodService() {
         null
     }
 
-    private fun rememberClip() {
+    // fromListener = true: пользователь скопировал что-то новое.
+    // Удалённую или отредактированную запись не возвращаем при старте клавиатуры.
+    private fun rememberClip(fromListener: Boolean) {
         val t = currentClipText() ?: return
         if (t.isBlank()) return
+        if (fromListener) blockedClip = null
+        else if (t == blockedClip) return
         clipHistory.remove(t)
         clipHistory.add(0, t)
-        while (clipHistory.size > 10) clipHistory.removeAt(clipHistory.size - 1)
+        while (clipHistory.size > 20) clipHistory.removeAt(clipHistory.size - 1)
     }
 
     private fun toast(ru: String, en: String) {
@@ -467,7 +660,7 @@ class KeyboardService : InputMethodService() {
             return false
         }
         clipboard.setPrimaryClip(ClipData.newPlainText("text", sel))
-        rememberClip()
+        rememberClip(true)
         if (Build.VERSION.SDK_INT < 33) toast("Скопировано", "Copied")
         return true
     }
@@ -483,6 +676,40 @@ class KeyboardService : InputMethodService() {
 
     private fun selectAll() {
         currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+    }
+
+    private fun deleteClip(index: Int) {
+        val t = clipHistory.getOrNull(index) ?: return
+        if (t == currentClipText()) blockedClip = t
+        clipHistory.removeAt(index)
+        build()
+    }
+
+    private fun startEdit(index: Int) {
+        val t = clipHistory.getOrNull(index) ?: return
+        editIndex = index
+        editBuf.setLength(0)
+        editBuf.append(t)
+        layer = Layer.LETTERS
+        build()
+    }
+
+    private fun finishEdit(save: Boolean) {
+        val i = editIndex
+        if (save && i in clipHistory.indices) {
+            val old = clipHistory[i]
+            val newText = editBuf.toString()
+            if (old == currentClipText()) blockedClip = old
+            if (newText.isBlank()) clipHistory.removeAt(i) else clipHistory[i] = newText
+        }
+        editIndex = -1
+        editBuf.setLength(0)
+        layer = Layer.CLIP
+        build()
+    }
+
+    private fun refreshEdit() {
+        editView?.text = editBuf.toString().replace("\n", "↵") + "▏"
     }
 
     // ---------- действия ----------
@@ -508,11 +735,22 @@ class KeyboardService : InputMethodService() {
             .playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD)
     }
 
+    // Текст идёт в поле ввода, а в режиме редактирования записи, в её буфер
     private fun type(text: String) {
-        currentInputConnection?.commitText(text, 1)
+        if (editing) {
+            editBuf.append(text)
+            refreshEdit()
+        } else {
+            currentInputConnection?.commitText(text, 1)
+        }
     }
 
     private fun deleteOne() {
+        if (editing) {
+            if (editBuf.isNotEmpty()) editBuf.deleteCharAt(editBuf.length - 1)
+            refreshEdit()
+            return
+        }
         val ic = currentInputConnection ?: return
         val sel = ic.getSelectedText(0)
         if (sel != null && sel.isNotEmpty()) ic.commitText("", 1)
@@ -520,6 +758,10 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun enter() {
+        if (editing) {
+            type("\n")
+            return
+        }
         val ic = currentInputConnection ?: return
         val opts = currentInputEditorInfo?.imeOptions ?: 0
         val action = opts and EditorInfo.IME_MASK_ACTION
