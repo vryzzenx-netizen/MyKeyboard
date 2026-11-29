@@ -2,9 +2,10 @@ package com.example.mykeyboard
 
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
@@ -21,10 +22,13 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.TextView
 
 class KeyboardService : InputMethodService() {
 
     private enum class Layer { LETTERS, NUMBERS, SYMBOLS }
+    private enum class Style { LETTER, SPECIAL, ACCENT }
 
     private var layer = Layer.LETTERS
     private var russian = true
@@ -32,12 +36,17 @@ class KeyboardService : InputMethodService() {
     private var lastShiftTap = 0L
     private lateinit var root: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
+    private var preview: PopupWindow? = null
 
     private var bgColor = 0
     private var keyColor = 0
     private var specialColor = 0
-    private var shadowColor = 0
     private var textColor = 0
+    private var pressedLetter = 0
+    private var pressedSpecial = 0
+    private var previewColor = 0
+    private val accentColor = Color.parseColor("#0A84FF")
+    private val pressedAccent = Color.parseColor("#0069D9")
 
     private val ruRows = listOf("йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю")
     private val enRows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
@@ -53,7 +62,7 @@ class KeyboardService : InputMethodService() {
     override fun onCreateInputView(): View {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(3), dp(6), dp(3), dp(10))
+            setPadding(0, dp(4), 0, dp(8))
         }
         build()
         return root
@@ -67,6 +76,12 @@ class KeyboardService : InputMethodService() {
         shiftState = 0
         applyBlur()
         if (::root.isInitialized) build()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        hidePreview()
+        handler.removeCallbacksAndMessages(null)
     }
 
     // ---------- размытие фона (Android 12+) ----------
@@ -87,27 +102,34 @@ class KeyboardService : InputMethodService() {
     private fun updateTheme() {
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        if (night) {
-            bgColor = Color.parseColor("#2B2B2D")
-            keyColor = Color.parseColor("#6A6A6C")
-            specialColor = Color.parseColor("#454547")
-            shadowColor = Color.parseColor("#0E0E0F")
-            textColor = Color.WHITE
-        } else {
-            bgColor = Color.parseColor("#D2D5DB")
-            keyColor = Color.WHITE
-            specialColor = Color.parseColor("#AEB3BE")
-            shadowColor = Color.parseColor("#898A8D")
-            textColor = Color.BLACK
+        val blur = supportsBlur()
+        fun c(hex: String, alpha: Int): Int {
+            val base = Color.parseColor(hex)
+            return if (blur) Color.argb(alpha, Color.red(base), Color.green(base), Color.blue(base)) else base
         }
-        if (supportsBlur()) {
-            bgColor = Color.argb(150, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor))
+        if (night) {
+            bgColor = c("#1C1C1E", 150)
+            keyColor = c("#4A4A4D", 225)
+            specialColor = c("#2E2E31", 215)
+            textColor = Color.WHITE
+            pressedLetter = Color.parseColor("#6E6E72")
+            pressedSpecial = Color.parseColor("#4A4A4D")
+            previewColor = Color.parseColor("#6E6E72")
+        } else {
+            bgColor = c("#D2D5DB", 150)
+            keyColor = c("#FFFFFF", 235)
+            specialColor = c("#B4B9C4", 215)
+            textColor = Color.BLACK
+            pressedLetter = Color.parseColor("#B4B9C4")
+            pressedSpecial = Color.WHITE
+            previewColor = Color.WHITE
         }
     }
 
     // ---------- раскладки ----------
 
     private fun build() {
+        hidePreview()
         updateTheme()
         root.setBackgroundColor(bgColor)
         root.removeAllViews()
@@ -131,7 +153,8 @@ class KeyboardService : InputMethodService() {
         root.addView(letterRow(rows[1], (rows[0].length - rows[1].length) / 2f))
         root.addView(row().apply {
             val label = when (shiftState) { 0 -> "⇧"; 1 -> "⬆"; else -> "⇪" }
-            addView(key(label, 1.5f, shiftState == 0, 20f) { onShift() })
+            val st = if (shiftState == 0) Style.SPECIAL else Style.LETTER
+            addView(key(label, 1.5f, st, 20f) { onShift() })
             rows[2].forEach { addView(letterKey(it)) }
             addView(backspace(1.5f))
         })
@@ -141,7 +164,7 @@ class KeyboardService : InputMethodService() {
         root.addView(row().apply { rows[0].forEach { addView(symbolKey(it, 1f)) } })
         root.addView(row().apply { rows[1].forEach { addView(symbolKey(it, 1f)) } })
         root.addView(row().apply {
-            addView(key(toggleLabel, 1.5f, true, 16f) { layer = toggleTo; build() })
+            addView(key(toggleLabel, 1.5f, Style.SPECIAL, 16f) { layer = toggleTo; build() })
             rows[2].forEach { addView(symbolKey(it, 1.4f)) }
             addView(backspace(1.5f))
         })
@@ -150,80 +173,119 @@ class KeyboardService : InputMethodService() {
     private fun bottomRow() = row().apply {
         val spaceLabel = if (russian) "пробел" else "space"
         if (layer == Layer.LETTERS) {
-            addView(key("123", 2f, true, 16f) { layer = Layer.NUMBERS; build() })
-            addView(key("🌐", 1.5f, true, 18f) { russian = !russian; shiftState = 0; build() })
-            addView(key(spaceLabel, 4.5f, false, 16f) { type(" ") })
+            addView(key("123", 2f, Style.SPECIAL, 16f) { layer = Layer.NUMBERS; build() })
+            addView(key("🌐", 1.5f, Style.SPECIAL, 18f) { russian = !russian; shiftState = 0; build() })
+            addView(key(spaceLabel, 4.5f, Style.LETTER, 16f, true) { type(" ") })
         } else {
-            addView(key(if (russian) "АБВ" else "ABC", 2f, true, 16f) { layer = Layer.LETTERS; build() })
-            addView(key(spaceLabel, 6f, false, 16f) { type(" ") })
+            addView(key(if (russian) "АБВ" else "ABC", 2f, Style.SPECIAL, 16f) { layer = Layer.LETTERS; build() })
+            addView(key(spaceLabel, 6f, Style.LETTER, 16f, true) { type(" ") })
         }
-        addView(key("⏎", 2f, true, 20f) { enter() })
+        addView(key("↵", 2f, Style.ACCENT, 22f) { enter() })
     }
 
+    // Ряд букв. Пустые боковые отступы передают касание ближайшей клавише,
+    // поэтому «мёртвых зон» нет.
     private fun letterRow(chars: String, pad: Float) = row().apply {
-        if (pad > 0f) addView(spacer(pad))
-        chars.forEach { addView(letterKey(it)) }
-        if (pad > 0f) addView(spacer(pad))
+        val keys = chars.map { letterKey(it) }
+        if (pad > 0f) addView(spacer(pad, keys.first()))
+        keys.forEach { addView(it) }
+        if (pad > 0f) addView(spacer(pad, keys.last()))
     }
 
     // ---------- клавиши ----------
 
     private fun letterKey(c: Char): Button {
         val t = if (shiftState != 0) c.uppercaseChar().toString() else c.toString()
-        return key(t, 1f, false, 22f) {
+        return key(t, 1f, Style.LETTER, 22f, true) {
             type(t)
-            if (shiftState == 1) { shiftState = 0; build() }
+            if (shiftState == 1) {
+                shiftState = 0
+                handler.postDelayed({ build() }, 150)
+            }
         }
     }
 
     private fun symbolKey(c: Char, weight: Float) =
-        key(c.toString(), weight, false, 22f) { type(c.toString()) }
+        key(c.toString(), weight, Style.LETTER, 22f, true) { type(c.toString()) }
 
     private fun backspace(weight: Float): Button {
-        val b = key("⌫", weight, true, 20f) { }
+        val b = key("⌫", weight, Style.SPECIAL, 20f) { }
         b.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
                     feedback(v)
                     deleteOne()
                     handler.postDelayed(repeatDelete, 400)
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
                     handler.removeCallbacks(repeatDelete)
+                }
             }
-            false
+            true
         }
         return b
     }
 
+    // instant = true: символ вводится в момент касания (быстро и без промахов).
+    // instant = false: действие срабатывает при отпускании (для переключателей).
     private fun key(
         label: String,
         weight: Float,
-        special: Boolean,
+        style: Style,
         size: Float = 22f,
+        instant: Boolean = false,
         onClick: () -> Unit
     ): Button = Button(this).apply {
         text = label
         isAllCaps = false
         textSize = size
-        setTextColor(textColor)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(if (style == Style.ACCENT) Color.WHITE else textColor)
         stateListAnimator = null
         minWidth = 0
         minimumWidth = 0
         minHeight = 0
         minimumHeight = 0
         setPadding(0, 0, 0, 0)
-        val normal = if (special) specialColor else keyColor
-        val pressed = if (special) keyColor else specialColor
+        val normal = when (style) {
+            Style.LETTER -> keyColor
+            Style.SPECIAL -> specialColor
+            Style.ACCENT -> accentColor
+        }
+        val pressed = when (style) {
+            Style.LETTER -> pressedLetter
+            Style.SPECIAL -> pressedSpecial
+            Style.ACCENT -> pressedAccent
+        }
         background = keyBg(normal, pressed)
-        layoutParams = LinearLayout.LayoutParams(0, dp(50), weight).apply {
-            setMargins(dp(3), dp(5), dp(3), dp(5))
-        }
+        // Клавиша занимает всю свою ячейку: между клавишами нет промежутков.
+        layoutParams = LinearLayout.LayoutParams(0, dp(56), weight)
         setOnTouchListener { v, e ->
-            if (e.actionMasked == MotionEvent.ACTION_DOWN) feedback(v)
-            false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    feedback(v)
+                    if (instant) {
+                        if (style == Style.LETTER && label.length == 1) showPreview(v, label)
+                        onClick()
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.isPressed = false
+                    hidePreview()
+                    val inside = e.x >= 0f && e.x <= v.width.toFloat() &&
+                        e.y >= 0f && e.y <= v.height.toFloat()
+                    if (!instant && inside) onClick()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    hidePreview()
+                }
+            }
+            true
         }
-        setOnClickListener { onClick() }
     }
 
     private fun keyBg(normal: Int, pressed: Int) = StateListDrawable().apply {
@@ -231,20 +293,64 @@ class KeyboardService : InputMethodService() {
         addState(intArrayOf(), face(normal))
     }
 
-    private fun face(color: Int): LayerDrawable {
-        val r = dp(5).toFloat()
-        val shadow = GradientDrawable().apply { setColor(shadowColor); cornerRadius = r }
-        val top = GradientDrawable().apply { setColor(color); cornerRadius = r }
-        return LayerDrawable(arrayOf(shadow, top)).apply { setLayerInset(1, 0, 0, 0, dp(1)) }
-    }
+    // Видимая часть клавиши меньше ячейки: отступы рисуются внутри, а не снаружи.
+    private fun face(color: Int) = InsetDrawable(
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(8).toFloat()
+        },
+        dp(3), dp(5), dp(3), dp(5)
+    )
 
     private fun row() = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
     }
 
-    private fun spacer(weight: Float) = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(0, 1, weight)
+    private fun spacer(weight: Float, forwardTo: View) = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(0, dp(56), weight)
+        setOnTouchListener { _, e -> forwardTo.dispatchTouchEvent(e); true }
+    }
+
+    // ---------- всплывающая буква над клавишей ----------
+
+    private fun showPreview(v: View, label: String) {
+        hidePreview()
+        try {
+            val w = dp(54)
+            val h = dp(64)
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 30f
+                gravity = Gravity.CENTER
+                setTextColor(textColor)
+                background = GradientDrawable().apply {
+                    setColor(previewColor)
+                    cornerRadius = dp(12).toFloat()
+                }
+            }
+            val pw = PopupWindow(tv, w, h, false).apply {
+                isTouchable = false
+                isClippingEnabled = false
+                elevation = dp(6).toFloat()
+            }
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            val screenW = resources.displayMetrics.widthPixels
+            val x = (loc[0] + v.width / 2 - w / 2).coerceIn(0, screenW - w)
+            val y = loc[1] - h + dp(6)
+            pw.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
+            preview = pw
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hidePreview() {
+        try {
+            preview?.dismiss()
+        } catch (_: Exception) {
+        }
+        preview = null
     }
 
     // ---------- действия ----------
