@@ -270,7 +270,6 @@ class KeyboardService : InputMethodService() {
 
     private companion object {
         const val KEY_H = 52   // высота ряда клавиш, dp
-        const val STRIP_H = 44 // нижняя полоса (смайлы, язык, ?)
         const val BAR_H = 40   // высота верхней панели, dp
         const val EMOJI_H = 46 // высота ячейки смайла, dp
         const val EMOJI_COLS = 8
@@ -566,7 +565,6 @@ class KeyboardService : InputMethodService() {
             Layer.EMOJI -> buildEmoji()
         }
         root.addView(bottomRow())
-        if (layer == Layer.LETTERS) root.addView(stripRow())
         if (layerChanged) {
             if (!firstBuild) {
                 root.alpha = 0.35f
@@ -739,9 +737,17 @@ class KeyboardService : InputMethodService() {
                 addView(returnKey(2f))
             }
             Layer.LETTERS -> {
-                addView(key("123", 2.5f, Style.MOD, 17f) { layer = Layer.NUMBERS; build() })
-                addView(spaceKey(5f))
-                addView(returnKey(2.5f))
+                addView(key("123", 1.7f, Style.MOD, 17f) { layer = Layer.NUMBERS; build() })
+                val smile = iconKey(Ic.SMILE_FILL, 1.2f, Style.MOD) { layer = Layer.EMOJI; build() }
+                smile.iconDp = 24
+                addView(smile)
+                addView(iconKey(Ic.GLOBE, 1.2f, Style.MOD) { russian = !russian; shiftState = 0; build() })
+                addView(spaceKey(3.4f))
+                // Касание даёт «?», удержание даёт «!»
+                val q = key("?", 1f, Style.LETTER, 24f, true, alts = listOf("!")) { type("?") }
+                setHint(q, "!")
+                addView(q)
+                addView(returnKey(1.5f))
             }
             else -> {
                 addView(key(if (russian) "АБВ" else "ABC", 2.5f, Style.MOD, 17f) { layer = Layer.LETTERS; build() })
@@ -749,27 +755,6 @@ class KeyboardService : InputMethodService() {
                 addView(returnKey(2.5f))
             }
         }
-    }
-
-    // Нижняя полоса как на айфоне: смайлы и язык слева, «?» справа
-    // (касание даёт «?», удержание даёт «!»)
-    private fun stripRow() = row().apply {
-        val smile = iconKey(Ic.SMILE_FILL, 2f, Style.PLAIN, STRIP_H) { layer = Layer.EMOJI; build() }
-        smile.iconDp = 28
-        val globe = iconKey(Ic.GLOBE, 1f, Style.PLAIN, STRIP_H) {
-            russian = !russian
-            shiftState = 0
-            build()
-        }
-        globe.iconDp = 24
-        addView(smile)
-        addView(globe)
-        addView(View(this@KeyboardService).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(STRIP_H), 5f)
-        })
-        val q = key("?", 2f, Style.PLAIN, 24f, true, STRIP_H, alts = listOf("!")) { type("?") }
-        setHint(q, "!")
-        addView(q)
     }
 
     // Ряд букв. Пустые боковые отступы передают касание ближайшей клавише,
