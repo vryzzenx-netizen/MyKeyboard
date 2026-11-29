@@ -331,7 +331,7 @@ class KeyboardService : InputMethodService() {
     private val accentColor = Color.parseColor("#0A84FF")
     private val pressedAccent = Color.parseColor("#0069D9")
 
-    private val ruRows = listOf("йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю")
+    private val ruRows = listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
     private val enRows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
     private val symbolRows = listOf("[]{}#%^*+=", "_\\|~<>€£¥•", ".,?!'")
 
@@ -339,12 +339,12 @@ class KeyboardService : InputMethodService() {
     private val ruAlts: Map<Char, List<String>> = mapOf(
         'й' to listOf("1"), 'ц' to listOf("2"), 'у' to listOf("3"), 'к' to listOf("4"),
         'е' to listOf("ё", "5"), 'н' to listOf("6"), 'г' to listOf("7"), 'ш' to listOf("8"),
-        'щ' to listOf("9"), 'з' to listOf("0"), 'х' to listOf("["), 'ъ' to listOf("]"),
+        'щ' to listOf("9"), 'з' to listOf("0"), 'х' to listOf("["),
         'ф' to listOf("@"), 'ы' to listOf("#"), 'в' to listOf("₽"), 'а' to listOf("%"),
         'п' to listOf("&"), 'р' to listOf("*"), 'о' to listOf("("), 'л' to listOf(")"),
         'д' to listOf("-"), 'ж' to listOf("+"), 'э' to listOf("="),
         'я' to listOf("~"), 'ч' to listOf("\""), 'с' to listOf("'"), 'м' to listOf(":"),
-        'и' to listOf(";"), 'т' to listOf("/"), 'ь' to listOf("_"), 'б' to listOf(","),
+        'и' to listOf(";"), 'т' to listOf("/"), 'ь' to listOf("ъ"), 'б' to listOf(","),
         'ю' to listOf(".")
     )
     private val enAlts: Map<Char, List<String>> = mapOf(
@@ -424,7 +424,7 @@ class KeyboardService : InputMethodService() {
         root = LinearLayout(this).apply {
             isMotionEventSplittingEnabled = true
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), dp(6), dp(4), dp(2))
+            setPadding(dp(2), dp(6), dp(2), dp(2))
         }
         build()
         return root
@@ -620,9 +620,10 @@ class KeyboardService : InputMethodService() {
         root.addView(row().apply {
             val kind = when (shiftState) { 0 -> Ic.SHIFT; 1 -> Ic.SHIFT_ON; else -> Ic.CAPS }
             val st = if (shiftState == 0) Style.MOD else Style.LIGHT
-            addView(iconKey(kind, 1.5f, st) { onShift() })
+            val side = if (russian) 1.15f else 1.5f
+            addView(iconKey(kind, side, st) { onShift() })
             rows[2].forEach { addView(letterKey(it)) }
-            addView(backspace(1.5f))
+            addView(backspace(side))
         })
     }
 
@@ -738,17 +739,18 @@ class KeyboardService : InputMethodService() {
                 addView(returnKey(2f))
             }
             Layer.LETTERS -> {
-                addView(key("123", 1.7f, Style.MOD, 17f) { layer = Layer.NUMBERS; build() })
-                val smile = iconKey(Ic.SMILE_FILL, 1.2f, Style.MOD) { layer = Layer.EMOJI; build() }
+                addView(key("#1?", 1.35f, Style.MOD, 16f) { layer = Layer.NUMBERS; build() })
+                val smile = iconKey(Ic.SMILE_FILL, 1f, Style.MOD) { layer = Layer.EMOJI; build() }
                 smile.iconDp = 24
                 addView(smile)
-                addView(iconKey(Ic.GLOBE, 1.2f, Style.MOD) { russian = !russian; shiftState = 0; build() })
-                addView(spaceKey(3.4f))
-                // Касание даёт «?», удержание даёт «!»
-                val q = key("?", 1f, Style.LETTER, 24f, true, alts = listOf("!")) { type("?") }
-                setHint(q, "!")
-                addView(q)
-                addView(returnKey(1.5f))
+                addView(iconKey(Ic.GLOBE, 1f, Style.MOD) { russian = !russian; shiftState = 0; build() })
+                addView(key(",", 0.9f, Style.LETTER, 26f, true) { type(",") })
+                addView(spaceKey(3.9f))
+                // Точка; удержание открывает «?» и «!»
+                val dot = key(".", 0.9f, Style.LETTER, 26f, true, alts = listOf("?", "!")) { type(".") }
+                setHint(dot, "?")
+                addView(dot)
+                addView(returnKey(1.95f))
             }
             else -> {
                 addView(key(if (russian) "АБВ" else "ABC", 2.5f, Style.MOD, 17f) { layer = Layer.LETTERS; build() })
@@ -774,7 +776,7 @@ class KeyboardService : InputMethodService() {
         val t = if (shifted) c.uppercaseChar().toString() else c.toString()
         val alts = (if (russian) ruAlts else enAlts)[c].orEmpty()
             .map { if (shifted) it.uppercase() else it }
-        val b = key(t, 1f, Style.LETTER, 24f, true, alts = alts) {
+        val b = key(t, 1f, Style.LETTER, 26f, true, alts = alts) {
             type(t)
             if (shiftState == 1) {
                 shiftState = 0
@@ -1006,7 +1008,7 @@ class KeyboardService : InputMethodService() {
             setColor(color)
             cornerRadius = dp(8).toFloat()
         }
-        return InsetDrawable(g, dp(3), dp(vIn), dp(3), dp(vIn))
+        return InsetDrawable(g, dp(2), dp(vIn), dp(2), dp(vIn))
     }
 
     private fun row() = LinearLayout(this).apply {
@@ -1025,7 +1027,7 @@ class KeyboardService : InputMethodService() {
     private fun showPreview(v: View, label: String) {
         try {
             val vIn = dp(5)
-            val sideIn = dp(3)
+            val sideIn = dp(2)
             val keyH = v.height - vIn * 2
             val headH = dp(54)
             val neck = dp(14)
