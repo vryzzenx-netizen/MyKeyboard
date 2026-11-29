@@ -31,6 +31,8 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.Window
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
@@ -267,8 +269,8 @@ class KeyboardService : InputMethodService() {
     private enum class Style { LETTER, MOD, SPECIAL, LIGHT, ENTER, ACCENT, PLAIN }
 
     private companion object {
-        const val KEY_H = 56   // высота ряда клавиш, dp
-        const val STRIP_H = 50 // нижняя полоса (смайлы, язык, ?)
+        const val KEY_H = 52   // высота ряда клавиш, dp
+        const val STRIP_H = 44 // нижняя полоса (смайлы, язык, ?)
         const val BAR_H = 40   // высота верхней панели, dp
         const val EMOJI_H = 46 // высота ячейки смайла, dp
         const val EMOJI_COLS = 8
@@ -420,7 +422,7 @@ class KeyboardService : InputMethodService() {
     override fun onCreateInputView(): View {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), dp(10), dp(4), dp(8))
+            setPadding(dp(4), dp(6), dp(4), dp(2))
         }
         build()
         return root
@@ -436,8 +438,14 @@ class KeyboardService : InputMethodService() {
         editBuf.setLength(0)
         rememberClip(false)
         applyBlur()
+        shownLayer = layer // при показе клавиатуры без плавного проявления
         if (::root.isInitialized) build()
         scheduleAutoCaps()
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        applyBlur()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -448,14 +456,32 @@ class KeyboardService : InputMethodService() {
 
     // ---------- размытие фона (Android 12+) ----------
 
-    private fun supportsBlur(): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            (getSystemService(WINDOW_SERVICE) as WindowManager).isCrossWindowBlurEnabled
+    // Размытие включаем на любом Android 12+, а не только когда система его «разрешила»
+    private fun supportsBlur(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     private fun applyBlur() {
         val w = window?.window ?: return
+        updateTheme()
         w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        if (supportsBlur()) w.setBackgroundBlurRadius(90)
+        if (supportsBlur()) w.setBackgroundBlurRadius(110)
+        applyNavBar(w)
+    }
+
+    // Полоса навигации под клавиатурой красится в цвет панели (и тоже размыта),
+    // поэтому снизу нет «щели» и клавиатура доходит до самого низа экрана
+    private fun applyNavBar(w: Window) {
+        try {
+            w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            w.navigationBarColor = bgColor
+            if (Build.VERSION.SDK_INT >= 29) w.isNavigationBarContrastEnforced = false
+            if (Build.VERSION.SDK_INT >= 30) {
+                w.insetsController?.setSystemBarsAppearance(
+                    if (night) 0 else WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                )
+            }
+        } catch (_: Exception) {
+        }
     }
 
     // ---------- тема ----------
@@ -466,7 +492,7 @@ class KeyboardService : InputMethodService() {
         val blur = supportsBlur()
         val white = Color.WHITE
         if (night) {
-            bgColor = if (blur) Color.argb(205, 18, 18, 20) else Color.parseColor("#1C1C1E")
+            bgColor = if (blur) Color.argb(110, 18, 18, 20) else Color.parseColor("#1C1C1E")
             keyColor = if (blur) Color.argb(50, 255, 255, 255) else Color.parseColor("#3A3A3C")
             modColor = keyColor
             specialColor = if (blur) Color.argb(32, 255, 255, 255) else Color.parseColor("#2C2C2E")
@@ -481,7 +507,7 @@ class KeyboardService : InputMethodService() {
             textColor = white
             previewColor = Color.parseColor("#6E6E72")
         } else {
-            bgColor = if (blur) Color.argb(190, 236, 238, 242) else Color.parseColor("#D2D5DB")
+            bgColor = if (blur) Color.argb(120, 236, 238, 242) else Color.parseColor("#D2D5DB")
             keyColor = if (blur) Color.argb(220, 255, 255, 255) else white
             modColor = if (blur) Color.argb(115, 150, 156, 170) else Color.parseColor("#AEB3BE")
             specialColor = if (blur) Color.argb(150, 255, 255, 255) else Color.parseColor("#F1F2F5")
@@ -504,13 +530,13 @@ class KeyboardService : InputMethodService() {
         return GradientDrawable().apply {
             setColor(bgColor)
             cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            setStroke(dp(1), edgeColor)
         }
     }
 
     // ---------- раскладки ----------
 
     private fun build() {
+        val firstBuild = shownLayer == null
         val layerChanged = shownLayer != layer
         shownLayer = layer
         activeLong?.let { handler.removeCallbacks(it) }
@@ -542,8 +568,10 @@ class KeyboardService : InputMethodService() {
         root.addView(bottomRow())
         if (layer == Layer.LETTERS) root.addView(stripRow())
         if (layerChanged) {
-            root.alpha = 0.35f
-            root.animate().alpha(1f).setDuration(120).start()
+            if (!firstBuild) {
+                root.alpha = 0.35f
+                root.animate().alpha(1f).setDuration(120).start()
+            }
             if (layer == Layer.LETTERS) scheduleAutoCaps()
         }
     }
