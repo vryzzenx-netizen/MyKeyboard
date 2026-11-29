@@ -47,10 +47,10 @@ import kotlin.math.abs
 
 internal enum class Ic {
     COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE, SMILE, GLOBE,
-    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN
+    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN, SMILE_FILL, SEARCH
 }
 
-internal class IconDrawable(private val kind: Ic, tint: Int) : Drawable() {
+internal class IconDrawable(private val kind: Ic, tint: Int, private val inner: Int = Color.TRANSPARENT) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -169,6 +169,25 @@ internal class IconDrawable(private val kind: Ic, tint: Int) : Drawable() {
                 path.moveTo(10.6f, 8.9f); path.lineTo(6.5f, 13f); path.lineTo(10.6f, 17.1f)
                 c.drawPath(path, p)
             }
+            Ic.SMILE_FILL -> {
+                p.style = Paint.Style.FILL
+                c.drawCircle(12f, 12f, 10f, p)
+                val old = p.color
+                p.color = inner
+                c.drawCircle(8.6f, 9.4f, 1.3f, p)
+                c.drawCircle(15.4f, 9.4f, 1.3f, p)
+                path.reset()
+                path.moveTo(6.6f, 13f); path.lineTo(17.4f, 13f)
+                path.quadTo(16.5f, 18.4f, 12f, 18.4f); path.quadTo(7.5f, 18.4f, 6.6f, 13f)
+                path.close()
+                c.drawPath(path, p)
+                p.color = old
+                p.style = Paint.Style.STROKE
+            }
+            Ic.SEARCH -> {
+                c.drawCircle(10.5f, 10.5f, 5.8f, p)
+                c.drawLine(14.8f, 14.8f, 19.5f, 19.5f, p)
+            }
         }
         c.restore()
     }
@@ -182,6 +201,7 @@ internal class IconDrawable(private val kind: Ic, tint: Int) : Drawable() {
 // Кнопка: может рисовать значок по центру и маленькую подсказку в углу
 internal class IconButton(context: Context) : Button(context) {
     var icon: Drawable? = null
+    var iconDp: Int = 22
     var cornerHint: String? = null
     var cornerHintColor: Int = Color.GRAY
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.RIGHT }
@@ -196,7 +216,7 @@ internal class IconButton(context: Context) : Button(context) {
             canvas.drawText(h, width - 8f * density, 16f * density, hintPaint)
         }
         val d = icon ?: return
-        val s = (22 * density).toInt()
+        val s = (iconDp * density).toInt()
         val l = (width - s) / 2
         val t = (height - s) / 2
         d.setBounds(l, t, l + s, t + s)
@@ -244,10 +264,11 @@ internal class EmojiCat(val icon: String, val items: List<String>)
 class KeyboardService : InputMethodService() {
 
     private enum class Layer { LETTERS, NUMBERS, SYMBOLS, CLIP, EMOJI }
-    private enum class Style { LETTER, SPECIAL, ACCENT }
+    private enum class Style { LETTER, MOD, SPECIAL, LIGHT, ENTER, ACCENT, PLAIN }
 
     private companion object {
-        const val KEY_H = 52   // высота ряда клавиш, dp
+        const val KEY_H = 56   // высота ряда клавиш, dp
+        const val STRIP_H = 50 // нижняя полоса (смайлы, язык, ?)
         const val BAR_H = 40   // высота верхней панели, dp
         const val EMOJI_H = 46 // высота ячейки смайла, dp
         const val EMOJI_COLS = 8
@@ -293,6 +314,15 @@ class KeyboardService : InputMethodService() {
     private var textColor = 0
     private var pressedLetter = 0
     private var pressedSpecial = 0
+    private var modColor = 0
+    private var lightColor = 0
+    private var enterColor = 0
+    private var pressedMod = 0
+    private var pressedLight = 0
+    private var plainPressed = 0
+    private var edgeColor = 0
+    private var innerColor = 0
+    private var night = false
     private var previewColor = 0
     private var shadowColor = 0
     private val accentColor = Color.parseColor("#0A84FF")
@@ -390,7 +420,7 @@ class KeyboardService : InputMethodService() {
     override fun onCreateInputView(): View {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(8))
+            setPadding(dp(4), dp(10), dp(4), dp(8))
         }
         build()
         return root
@@ -423,40 +453,58 @@ class KeyboardService : InputMethodService() {
             (getSystemService(WINDOW_SERVICE) as WindowManager).isCrossWindowBlurEnabled
 
     private fun applyBlur() {
-        if (!supportsBlur()) return
         val w = window?.window ?: return
         w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        w.setBackgroundBlurRadius(90)
+        if (supportsBlur()) w.setBackgroundBlurRadius(90)
     }
 
     // ---------- тема ----------
 
     private fun updateTheme() {
-        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val blur = supportsBlur()
-        fun c(hex: String, alpha: Int): Int {
-            val base = Color.parseColor(hex)
-            return if (blur) Color.argb(alpha, Color.red(base), Color.green(base), Color.blue(base)) else base
-        }
+        val white = Color.WHITE
         if (night) {
-            bgColor = c("#1C1C1E", 150)
-            keyColor = c("#4A4A4D", 225)
-            specialColor = c("#2E2E31", 215)
-            textColor = Color.WHITE
-            pressedLetter = Color.parseColor("#6E6E72")
-            pressedSpecial = Color.parseColor("#4A4A4D")
+            bgColor = if (blur) Color.argb(205, 18, 18, 20) else Color.parseColor("#1C1C1E")
+            keyColor = if (blur) Color.argb(50, 255, 255, 255) else Color.parseColor("#3A3A3C")
+            modColor = keyColor
+            specialColor = if (blur) Color.argb(32, 255, 255, 255) else Color.parseColor("#2C2C2E")
+            lightColor = if (blur) Color.argb(130, 255, 255, 255) else Color.parseColor("#9A9A9C")
+            enterColor = if (blur) Color.argb(112, 255, 255, 255) else Color.parseColor("#707072")
+            pressedLetter = if (blur) Color.argb(100, 255, 255, 255) else Color.parseColor("#5E5E60")
+            pressedMod = pressedLetter
+            pressedLight = if (blur) Color.argb(165, 255, 255, 255) else Color.parseColor("#A6A6A8")
+            plainPressed = Color.argb(46, 255, 255, 255)
+            edgeColor = Color.argb(46, 255, 255, 255)
+            innerColor = Color.parseColor("#1A1A1A")
+            textColor = white
             previewColor = Color.parseColor("#6E6E72")
-            shadowColor = Color.argb(150, 0, 0, 0)
         } else {
-            bgColor = c("#D2D5DB", 150)
-            keyColor = c("#FFFFFF", 235)
-            specialColor = c("#B4B9C4", 215)
+            bgColor = if (blur) Color.argb(190, 236, 238, 242) else Color.parseColor("#D2D5DB")
+            keyColor = if (blur) Color.argb(220, 255, 255, 255) else white
+            modColor = if (blur) Color.argb(115, 150, 156, 170) else Color.parseColor("#AEB3BE")
+            specialColor = if (blur) Color.argb(150, 255, 255, 255) else Color.parseColor("#F1F2F5")
+            lightColor = if (blur) Color.argb(245, 255, 255, 255) else white
+            enterColor = modColor
+            pressedLetter = if (blur) Color.argb(120, 150, 156, 170) else Color.parseColor("#B4B9C4")
+            pressedMod = if (blur) Color.argb(220, 255, 255, 255) else white
+            pressedLight = pressedLetter
+            plainPressed = Color.argb(40, 0, 0, 0)
+            edgeColor = Color.argb(120, 255, 255, 255)
+            innerColor = white
             textColor = Color.BLACK
-            pressedLetter = Color.parseColor("#B4B9C4")
-            pressedSpecial = Color.WHITE
-            previewColor = Color.WHITE
-            shadowColor = Color.argb(70, 0, 0, 0)
+            previewColor = white
+        }
+    }
+
+    // Панель клавиатуры с большими скруглёнными верхними углами, как в iOS
+    private fun panelBg(): GradientDrawable {
+        val r = dp(24).toFloat()
+        return GradientDrawable().apply {
+            setColor(bgColor)
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            setStroke(dp(1), edgeColor)
         }
     }
 
@@ -469,7 +517,7 @@ class KeyboardService : InputMethodService() {
         activeLong = null
         hidePreview()
         updateTheme()
-        root.setBackgroundColor(bgColor)
+        root.background = panelBg()
         root.removeAllViews()
         editView = null
 
@@ -492,6 +540,7 @@ class KeyboardService : InputMethodService() {
             Layer.EMOJI -> buildEmoji()
         }
         root.addView(bottomRow())
+        if (layer == Layer.LETTERS) root.addView(stripRow())
         if (layerChanged) {
             root.alpha = 0.35f
             root.animate().alpha(1f).setDuration(120).start()
@@ -543,7 +592,7 @@ class KeyboardService : InputMethodService() {
         root.addView(letterRow(rows[1], (rows[0].length - rows[1].length) / 2f))
         root.addView(row().apply {
             val kind = when (shiftState) { 0 -> Ic.SHIFT; 1 -> Ic.SHIFT_ON; else -> Ic.CAPS }
-            val st = if (shiftState == 0) Style.SPECIAL else Style.LETTER
+            val st = if (shiftState == 0) Style.MOD else Style.LIGHT
             addView(iconKey(kind, 1.5f, st) { onShift() })
             rows[2].forEach { addView(letterKey(it)) }
             addView(backspace(1.5f))
@@ -554,7 +603,7 @@ class KeyboardService : InputMethodService() {
         root.addView(row().apply { rows[0].forEach { addView(symbolKey(it, 1f)) } })
         root.addView(row().apply { rows[1].forEach { addView(symbolKey(it, 1f)) } })
         root.addView(row().apply {
-            addView(key(toggleLabel, 1.5f, Style.SPECIAL, 16f) { layer = toggleTo; build() })
+            addView(key(toggleLabel, 1.5f, Style.MOD, 16f) { layer = toggleTo; build() })
             rows[2].forEach { addView(symbolKey(it, 1.4f)) }
             addView(backspace(1.5f))
         })
@@ -655,29 +704,44 @@ class KeyboardService : InputMethodService() {
 
     private fun bottomRow() = row().apply {
         when (layer) {
-            Layer.LETTERS -> {
-                addView(key("123", 1.6f, Style.SPECIAL, 16f) { layer = Layer.NUMBERS; build() })
-                addView(iconKey(Ic.GLOBE, 1.2f, Style.SPECIAL) { russian = !russian; shiftState = 0; build() })
-                addView(iconKey(Ic.SMILE, 1.2f, Style.SPECIAL) { layer = Layer.EMOJI; build() })
-                addView(spaceKey(3.4f))
-                // Одна клавиша: касание даёт «?», удержание даёт «!»
-                val q = key("?", 1f, Style.LETTER, 22f, true, alts = listOf("!")) { type("?") }
-                setHint(q, "!")
-                addView(q)
-                addView(returnKey(1.6f))
-            }
             Layer.EMOJI -> {
-                addView(key(if (russian) "АБВ" else "ABC", 2f, Style.SPECIAL, 16f) { layer = Layer.LETTERS; build() })
-                addView(spaceKey(4.4f))
+                addView(key(if (russian) "АБВ" else "ABC", 2.5f, Style.MOD, 17f) { layer = Layer.LETTERS; build() })
+                addView(spaceKey(3.9f))
                 addView(backspace(1.6f))
                 addView(returnKey(2f))
             }
+            Layer.LETTERS -> {
+                addView(key("123", 2.5f, Style.MOD, 17f) { layer = Layer.NUMBERS; build() })
+                addView(spaceKey(5f))
+                addView(returnKey(2.5f))
+            }
             else -> {
-                addView(key(if (russian) "АБВ" else "ABC", 2f, Style.SPECIAL, 16f) { layer = Layer.LETTERS; build() })
-                addView(spaceKey(6f))
-                addView(returnKey(2f))
+                addView(key(if (russian) "АБВ" else "ABC", 2.5f, Style.MOD, 17f) { layer = Layer.LETTERS; build() })
+                addView(spaceKey(5f))
+                addView(returnKey(2.5f))
             }
         }
+    }
+
+    // Нижняя полоса как на айфоне: смайлы и язык слева, «?» справа
+    // (касание даёт «?», удержание даёт «!»)
+    private fun stripRow() = row().apply {
+        val smile = iconKey(Ic.SMILE_FILL, 2f, Style.PLAIN, STRIP_H) { layer = Layer.EMOJI; build() }
+        smile.iconDp = 28
+        val globe = iconKey(Ic.GLOBE, 1f, Style.PLAIN, STRIP_H) {
+            russian = !russian
+            shiftState = 0
+            build()
+        }
+        globe.iconDp = 24
+        addView(smile)
+        addView(globe)
+        addView(View(this@KeyboardService).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(STRIP_H), 5f)
+        })
+        val q = key("?", 2f, Style.PLAIN, 24f, true, STRIP_H, alts = listOf("!")) { type("?") }
+        setHint(q, "!")
+        addView(q)
     }
 
     // Ряд букв. Пустые боковые отступы передают касание ближайшей клавише,
@@ -696,7 +760,7 @@ class KeyboardService : InputMethodService() {
         val t = if (shifted) c.uppercaseChar().toString() else c.toString()
         val alts = (if (russian) ruAlts else enAlts)[c].orEmpty()
             .map { if (shifted) it.uppercase() else it }
-        val b = key(t, 1f, Style.LETTER, 23f, true, alts = alts) {
+        val b = key(t, 1f, Style.LETTER, 24f, true, alts = alts) {
             type(t)
             if (shiftState == 1) {
                 shiftState = 0
@@ -708,7 +772,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun symbolKey(c: Char, weight: Float) =
-        key(c.toString(), weight, Style.LETTER, 23f, true) { type(c.toString()) }
+        key(c.toString(), weight, Style.LETTER, 24f, true) { type(c.toString()) }
 
     private fun setHint(b: IconButton, hint: String?) {
         b.cornerHint = hint
@@ -718,7 +782,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun backspace(weight: Float): Button {
-        val b = key("", weight, Style.SPECIAL, 20f) { }
+        val b = key("", weight, Style.MOD, 20f) { }
         b.icon = IconDrawable(Ic.BACKSPACE, textColor)
         b.setOnTouchListener { v, e ->
             when (e.actionMasked) {
@@ -740,7 +804,7 @@ class KeyboardService : InputMethodService() {
 
     // Пробел без надписи. Касание ставит пробел, а свайп вправо/влево двигает курсор.
     private fun spaceKey(weight: Float): IconButton {
-        val b = key("", weight, Style.LETTER, 16f) { }
+        val b = key("", weight, Style.SPECIAL, 16f) { }
         var downX = 0f
         var lastX = 0f
         var acc = 0f
@@ -799,12 +863,16 @@ class KeyboardService : InputMethodService() {
         onClick: () -> Unit
     ): IconButton {
         val b = key("", weight, style, 14f, false, heightDp, fx = fx) { onClick() }
-        b.icon = IconDrawable(kind, if (style == Style.ACCENT) Color.WHITE else textColor)
+        b.icon = IconDrawable(kind, if (style == Style.ACCENT) Color.WHITE else textColor, innerColor)
         return b
     }
 
-    private fun returnKey(weight: Float) =
-        iconKey(Ic.RETURN, weight, Style.ACCENT, KEY_H, AudioManager.FX_KEYPRESS_RETURN) { enter() }
+    // Как на айфоне: серая клавиша; в поле поиска на ней значок лупы
+    private fun returnKey(weight: Float): IconButton {
+        val action = (currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+        val kind = if (action == EditorInfo.IME_ACTION_SEARCH) Ic.SEARCH else Ic.RETURN
+        return iconKey(kind, weight, Style.ENTER, KEY_H, AudioManager.FX_KEYPRESS_RETURN) { enter() }
+    }
 
     // instant = true: символ вводится в момент касания (быстро и без промахов).
     // instant = false: действие срабатывает при отпускании (для переключателей).
@@ -842,13 +910,19 @@ class KeyboardService : InputMethodService() {
         minimumHeight = 0
         val normal = when (style) {
             Style.LETTER -> keyColor
+            Style.MOD -> modColor
             Style.SPECIAL -> specialColor
+            Style.LIGHT -> lightColor
+            Style.ENTER -> enterColor
             Style.ACCENT -> accentColor
+            Style.PLAIN -> Color.TRANSPARENT
         }
         val pressed = when (style) {
-            Style.LETTER -> pressedLetter
-            Style.SPECIAL -> pressedSpecial
+            Style.LETTER, Style.SPECIAL -> pressedLetter
+            Style.MOD -> pressedMod
+            Style.LIGHT, Style.ENTER -> pressedLight
             Style.ACCENT -> pressedAccent
+            Style.PLAIN -> plainPressed
         }
         val vIn = if (heightDp < 48) 4 else 5
         background = keyBg(normal, pressed, vIn)
@@ -862,7 +936,7 @@ class KeyboardService : InputMethodService() {
                     feedback(v, fx)
                     longPressed = false
                     if (instant) {
-                        if (style == Style.LETTER && label.length == 1) showPreview(v, label)
+                        if ((style == Style.LETTER || style == Style.PLAIN) && label.length == 1) showPreview(v, label)
                         onClick()
                     }
                     if (alts.isNotEmpty()) {
@@ -907,17 +981,13 @@ class KeyboardService : InputMethodService() {
     }
 
     // Видимая часть клавиши меньше ячейки: отступы рисуются внутри, а не снаружи.
-    // Тонкая тёмная кромка снизу даёт объём, как у клавиш айфона.
+    // Плоское «стеклянное» скругление, как в новой клавиатуре iOS.
     private fun face(color: Int, vIn: Int): InsetDrawable {
-        val r = dp(6).toFloat()
-        val top = GradientDrawable().apply { setColor(color); cornerRadius = r }
-        val inner: Drawable = if (Color.alpha(color) == 0) {
-            top
-        } else {
-            val sh = GradientDrawable().apply { setColor(shadowColor); cornerRadius = r }
-            LayerDrawable(arrayOf(sh, top)).apply { setLayerInset(1, 0, 0, 0, dp(1)) }
+        val g = GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(8).toFloat()
         }
-        return InsetDrawable(inner, dp(3), dp(vIn), dp(3), dp(vIn))
+        return InsetDrawable(g, dp(3), dp(vIn), dp(3), dp(vIn))
     }
 
     private fun row() = LinearLayout(this).apply {
