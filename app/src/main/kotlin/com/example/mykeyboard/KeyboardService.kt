@@ -2,11 +2,13 @@ package com.example.mykeyboard
 
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -15,6 +17,7 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.LinearLayout
@@ -62,7 +65,21 @@ class KeyboardService : InputMethodService() {
         layer = if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE)
             Layer.NUMBERS else Layer.LETTERS
         shiftState = 0
+        applyBlur()
         if (::root.isInitialized) build()
+    }
+
+    // ---------- размытие фона (Android 12+) ----------
+
+    private fun supportsBlur(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            (getSystemService(WINDOW_SERVICE) as WindowManager).isCrossWindowBlurEnabled
+
+    private fun applyBlur() {
+        if (!supportsBlur()) return
+        val w = window?.window ?: return
+        w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        w.setBackgroundBlurRadius(90)
     }
 
     // ---------- тема ----------
@@ -82,6 +99,9 @@ class KeyboardService : InputMethodService() {
             specialColor = Color.parseColor("#AEB3BE")
             shadowColor = Color.parseColor("#898A8D")
             textColor = Color.BLACK
+        }
+        if (supportsBlur()) {
+            bgColor = Color.argb(150, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor))
         }
     }
 
