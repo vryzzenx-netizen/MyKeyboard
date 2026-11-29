@@ -269,7 +269,7 @@ class KeyboardService : InputMethodService() {
     private enum class Style { LETTER, MOD, SPECIAL, LIGHT, ENTER, ACCENT, PLAIN }
 
     private companion object {
-        const val KEY_H = 52   // высота ряда клавиш, dp
+        const val KEY_H = 56   // высота ряда клавиш, dp
         const val BAR_H = 40   // высота верхней панели, dp
         const val EMOJI_H = 46 // высота ячейки смайла, dp
         const val EMOJI_COLS = 8
@@ -283,8 +283,10 @@ class KeyboardService : InputMethodService() {
     private var shownLayer: Layer? = null
     private lateinit var root: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
-    private var preview: PopupWindow? = null
-    private var activeLong: Runnable? = null
+    private val previews = HashMap<View, PopupWindow>() // у каждой клавиши свой пузырь
+    private var altPopup: PopupWindow? = null
+    private val activeLongs = mutableListOf<Runnable>()
+    private val audio by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
 
     // всплывающий выбор доп. символов (удержание)
     private var altCells: List<TextView> = emptyList()
@@ -420,6 +422,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreateInputView(): View {
         root = LinearLayout(this).apply {
+            isMotionEventSplittingEnabled = true
             orientation = LinearLayout.VERTICAL
             setPadding(dp(4), dp(6), dp(4), dp(2))
         }
@@ -439,7 +442,6 @@ class KeyboardService : InputMethodService() {
         applyBlur()
         shownLayer = layer // при показе клавиатуры без плавного проявления
         if (::root.isInitialized) build()
-        scheduleAutoCaps()
     }
 
     override fun onWindowShown() {
@@ -538,8 +540,8 @@ class KeyboardService : InputMethodService() {
         val firstBuild = shownLayer == null
         val layerChanged = shownLayer != layer
         shownLayer = layer
-        activeLong?.let { handler.removeCallbacks(it) }
-        activeLong = null
+        activeLongs.forEach { handler.removeCallbacks(it) }
+        activeLongs.clear()
         hidePreview()
         updateTheme()
         root.background = panelBg()
@@ -570,7 +572,6 @@ class KeyboardService : InputMethodService() {
                 root.alpha = 0.35f
                 root.animate().alpha(1f).setDuration(120).start()
             }
-            if (layer == Layer.LETTERS) scheduleAutoCaps()
         }
     }
 
@@ -904,9 +905,12 @@ class KeyboardService : InputMethodService() {
         val btn = this
         var longPressed = false
         val longRunnable = Runnable {
+            // Если после этой буквы уже напечатана другая (второй палец), текст не трогаем
+            if (instant && !lastCharIs(label)) return@Runnable
             longPressed = true
             feedback(btn)
             if (instant) deleteOne() // убираем букву, введённую при касании
+            hidePreview(btn)
             showAlts(btn, alts)
         }
         text = label
@@ -953,7 +957,7 @@ class KeyboardService : InputMethodService() {
                         onClick()
                     }
                     if (alts.isNotEmpty()) {
-                        activeLong = longRunnable
+                        activeLongs.add(longRunnable)
                         handler.postDelayed(longRunnable, 350)
                     }
                 }
@@ -966,9 +970,10 @@ class KeyboardService : InputMethodService() {
                 MotionEvent.ACTION_UP -> {
                     v.isPressed = false
                     handler.removeCallbacks(longRunnable)
-                    activeLong = null
+                    activeLongs.remove(longRunnable)
                     val chosen = if (longPressed) alts.getOrNull(altSel) else null
-                    hidePreview()
+                    hidePreview(v)
+                    if (longPressed) hideAlts()
                     if (chosen != null) {
                         type(chosen)
                     } else if (!instant && !longPressed) {
@@ -980,8 +985,9 @@ class KeyboardService : InputMethodService() {
                 MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
                     handler.removeCallbacks(longRunnable)
-                    activeLong = null
-                    hidePreview()
+                    activeLongs.remove(longRunnable)
+                    hidePreview(v)
+                    if (longPressed) hideAlts()
                 }
             }
             true
@@ -1004,6 +1010,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun row() = LinearLayout(this).apply {
+        isMotionEventSplittingEnabled = true
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
     }
@@ -1016,7 +1023,6 @@ class KeyboardService : InputMethodService() {
     // ---------- всплывающие подсказки над клавишей ----------
 
     private fun showPreview(v: View, label: String) {
-        hidePreview()
         try {
             val vIn = dp(5)
             val sideIn = dp(3)
@@ -1032,24 +1038,27 @@ class KeyboardService : InputMethodService() {
             val screenW = resources.displayMetrics.widthPixels
             val x = ((keyL + keyR) / 2 - w / 2).coerceIn(0, screenW - w)
             val y = loc[1] + v.height - vIn - h
-            val tv = TextView(this).apply {
-                text = label
-                textSize = 30f
-                includeFontPadding = false
-                gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
-                setPadding(0, dp(9), 0, 0)
-                setTextColor(textColor)
-                background = BalloonDrawable(
-                    previewColor, (keyL - x).toFloat(), (keyR - x).toFloat(),
-                    headH.toFloat(), neck.toFloat(), dp(10).toFloat()
-                )
+            var pw = previews[v]
+            if (pw == null) {
+                val tv = TextView(this).apply {
+                    text = label
+                    textSize = 30f
+                    includeFontPadding = false
+                    gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
+                    setPadding(0, dp(9), 0, 0)
+                    setTextColor(textColor)
+                    background = BalloonDrawable(
+                        previewColor, (keyL - x).toFloat(), (keyR - x).toFloat(),
+                        headH.toFloat(), neck.toFloat(), dp(10).toFloat()
+                    )
+                }
+                pw = PopupWindow(tv, w, h, false).apply {
+                    isTouchable = false
+                    isClippingEnabled = false
+                }
+                previews[v] = pw
             }
-            val pw = PopupWindow(tv, w, h, false).apply {
-                isTouchable = false
-                isClippingEnabled = false
-            }
-            pw.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
-            preview = pw
+            if (!pw.isShowing) pw.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
         } catch (_: Exception) {
         }
     }
@@ -1058,7 +1067,7 @@ class KeyboardService : InputMethodService() {
     // (введётся первый) или сдвинуть палец на нужный символ.
     private fun showAlts(v: View, alts: List<String>) {
         if (alts.isEmpty()) return
-        hidePreview()
+        hideAlts()
         try {
             val cw = dp(44)
             val ch = dp(56)
@@ -1094,7 +1103,7 @@ class KeyboardService : InputMethodService() {
             val x = (loc[0] + v.width / 2 - totalW / 2).coerceIn(0, screenW - totalW)
             val y = loc[1] - totalH + dp(6)
             pw.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
-            preview = pw
+            altPopup = pw
             altCells = cells
             altLeft = x + pad
             altCellW = cw
@@ -1119,9 +1128,23 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    private fun hidePreview() {
-        try { preview?.dismiss() } catch (_: Exception) { }
-        preview = null
+    // v == null: убрать все пузыри; иначе только пузырь этой клавиши
+    private fun hidePreview(v: View? = null) {
+        try {
+            if (v != null) {
+                previews[v]?.dismiss()
+            } else {
+                previews.values.forEach { it.dismiss() }
+                previews.clear()
+                hideAlts()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hideAlts() {
+        try { altPopup?.dismiss() } catch (_: Exception) { }
+        altPopup = null
         altCells = emptyList()
         altSel = 0
     }
@@ -1229,8 +1252,7 @@ class KeyboardService : InputMethodService() {
             HapticFeedbackConstants.KEYBOARD_TAP,
             HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
         )
-        (getSystemService(AUDIO_SERVICE) as AudioManager)
-            .playSoundEffect(fx)
+        audio.playSoundEffect(fx)
     }
 
     // Текст идёт в поле ввода, а в режиме редактирования записи, в её буфер
@@ -1240,7 +1262,6 @@ class KeyboardService : InputMethodService() {
             refreshEdit()
         } else {
             currentInputConnection?.commitText(text, 1)
-            scheduleAutoCaps()
         }
     }
 
@@ -1256,7 +1277,6 @@ class KeyboardService : InputMethodService() {
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText(". ", 1)
                 lastSpaceTime = 0L
-                scheduleAutoCaps()
                 return
             }
         }
@@ -1264,21 +1284,12 @@ class KeyboardService : InputMethodService() {
         type(" ")
     }
 
-    // Авто-заглавная буква в начале предложения (если поле ввода это допускает)
-    private fun scheduleAutoCaps() {
-        handler.post { autoCaps() }
-    }
-
-    private fun autoCaps() {
-        if (editing || layer != Layer.LETTERS || shiftState == 2) return
-        val ic = currentInputConnection ?: return
-        val info = currentInputEditorInfo ?: return
-        if ((info.inputType and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) return
-        val target = if (ic.getCursorCapsMode(info.inputType) != 0) 1 else 0
-        if (target != shiftState) {
-            shiftState = target
-            if (::root.isInitialized) build()
-        }
+    // Проверка, что последним в тексте стоит символ именно этой клавиши
+    // (при печати двумя пальцами рядом может быть уже другая буква)
+    private fun lastCharIs(sym: String): Boolean {
+        if (editing) return editBuf.endsWith(sym)
+        val before = currentInputConnection?.getTextBeforeCursor(sym.length, 0) ?: return false
+        return before.toString() == sym
     }
 
     private fun deleteOne() {
@@ -1291,7 +1302,6 @@ class KeyboardService : InputMethodService() {
         val sel = ic.getSelectedText(0)
         if (sel != null && sel.isNotEmpty()) ic.commitText("", 1)
         else ic.deleteSurroundingText(1, 0)
-        scheduleAutoCaps()
     }
 
     private fun enter() {
@@ -1311,7 +1321,6 @@ class KeyboardService : InputMethodService() {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
         }
-        scheduleAutoCaps()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
