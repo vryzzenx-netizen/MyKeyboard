@@ -17,6 +17,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
@@ -44,7 +45,10 @@ import kotlin.math.abs
 //  Значки (рисуются кодом, отдельные файлы не нужны)
 // ============================================================
 
-internal enum class Ic { COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE, SMILE, GLOBE }
+internal enum class Ic {
+    COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE, SMILE, GLOBE,
+    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN
+}
 
 internal class IconDrawable(private val kind: Ic, tint: Int) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -139,6 +143,32 @@ internal class IconDrawable(private val kind: Ic, tint: Int) : Drawable() {
                 c.drawLine(3.5f, 12f, 20.5f, 12f, p)
                 c.drawOval(RectF(8f, 3.5f, 16f, 20.5f), p)
             }
+            Ic.SHIFT, Ic.SHIFT_ON, Ic.CAPS -> {
+                path.reset()
+                path.moveTo(12f, 4.5f); path.lineTo(19.5f, 12.5f); path.lineTo(15.2f, 12.5f)
+                path.lineTo(15.2f, 19f); path.lineTo(8.8f, 19f); path.lineTo(8.8f, 12.5f)
+                path.lineTo(4.5f, 12.5f); path.close()
+                if (kind != Ic.SHIFT) p.style = Paint.Style.FILL_AND_STROKE
+                c.drawPath(path, p)
+                p.style = Paint.Style.STROKE
+                if (kind == Ic.CAPS) c.drawLine(9f, 21.8f, 15f, 21.8f, p)
+            }
+            Ic.BACKSPACE -> {
+                path.reset()
+                path.moveTo(2.8f, 12f); path.lineTo(8.6f, 5.5f); path.lineTo(20.2f, 5.5f)
+                path.lineTo(20.2f, 18.5f); path.lineTo(8.6f, 18.5f); path.close()
+                c.drawPath(path, p)
+                c.drawLine(11.8f, 9.6f, 16.6f, 14.4f, p)
+                c.drawLine(16.6f, 9.6f, 11.8f, 14.4f, p)
+            }
+            Ic.RETURN -> {
+                path.reset()
+                path.moveTo(18.5f, 6f); path.lineTo(18.5f, 13f); path.lineTo(6.5f, 13f)
+                c.drawPath(path, p)
+                path.reset()
+                path.moveTo(10.6f, 8.9f); path.lineTo(6.5f, 13f); path.lineTo(10.6f, 17.1f)
+                c.drawPath(path, p)
+            }
         }
         c.restore()
     }
@@ -174,6 +204,37 @@ internal class IconButton(context: Context) : Button(context) {
     }
 }
 
+// Пузырь над нажатой клавишей, как на айфоне: широкая «голова» и «ножка» по ширине клавиши
+internal class BalloonDrawable(
+    fill: Int,
+    private val keyLeft: Float,
+    private val keyRight: Float,
+    private val headH: Float,
+    private val neck: Float,
+    private val r: Float
+) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        this.color = fill
+    }
+
+    override fun draw(c: Canvas) {
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        val head = Path().apply { addRoundRect(RectF(0f, 0f, w, headH), r, r, Path.Direction.CW) }
+        val foot = Path().apply {
+            addRoundRect(RectF(keyLeft, headH - neck, keyRight, h), r * 0.6f, r * 0.6f, Path.Direction.CW)
+        }
+        head.op(foot, Path.Op.UNION)
+        c.drawPath(head, paint)
+    }
+
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
 internal class EmojiCat(val icon: String, val items: List<String>)
 
 // ============================================================
@@ -196,6 +257,8 @@ class KeyboardService : InputMethodService() {
     private var russian = true
     private var shiftState = 0 // 0 выкл, 1 одна заглавная, 2 Caps Lock
     private var lastShiftTap = 0L
+    private var lastSpaceTime = 0L
+    private var shownLayer: Layer? = null
     private lateinit var root: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
     private var preview: PopupWindow? = null
@@ -231,6 +294,7 @@ class KeyboardService : InputMethodService() {
     private var pressedLetter = 0
     private var pressedSpecial = 0
     private var previewColor = 0
+    private var shadowColor = 0
     private val accentColor = Color.parseColor("#0A84FF")
     private val pressedAccent = Color.parseColor("#0069D9")
 
@@ -343,6 +407,7 @@ class KeyboardService : InputMethodService() {
         rememberClip(false)
         applyBlur()
         if (::root.isInitialized) build()
+        scheduleAutoCaps()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -382,6 +447,7 @@ class KeyboardService : InputMethodService() {
             pressedLetter = Color.parseColor("#6E6E72")
             pressedSpecial = Color.parseColor("#4A4A4D")
             previewColor = Color.parseColor("#6E6E72")
+            shadowColor = Color.argb(150, 0, 0, 0)
         } else {
             bgColor = c("#D2D5DB", 150)
             keyColor = c("#FFFFFF", 235)
@@ -390,12 +456,15 @@ class KeyboardService : InputMethodService() {
             pressedLetter = Color.parseColor("#B4B9C4")
             pressedSpecial = Color.WHITE
             previewColor = Color.WHITE
+            shadowColor = Color.argb(70, 0, 0, 0)
         }
     }
 
     // ---------- раскладки ----------
 
     private fun build() {
+        val layerChanged = shownLayer != layer
+        shownLayer = layer
         activeLong?.let { handler.removeCallbacks(it) }
         activeLong = null
         hidePreview()
@@ -423,6 +492,11 @@ class KeyboardService : InputMethodService() {
             Layer.EMOJI -> buildEmoji()
         }
         root.addView(bottomRow())
+        if (layerChanged) {
+            root.alpha = 0.35f
+            root.animate().alpha(1f).setDuration(120).start()
+            if (layer == Layer.LETTERS) scheduleAutoCaps()
+        }
     }
 
     // Верхняя панель: копировать / вырезать / вставить / выделить всё / история
@@ -468,9 +542,9 @@ class KeyboardService : InputMethodService() {
         root.addView(letterRow(rows[0], 0f))
         root.addView(letterRow(rows[1], (rows[0].length - rows[1].length) / 2f))
         root.addView(row().apply {
-            val label = when (shiftState) { 0 -> "⇧"; 1 -> "⬆"; else -> "⇪" }
+            val kind = when (shiftState) { 0 -> Ic.SHIFT; 1 -> Ic.SHIFT_ON; else -> Ic.CAPS }
             val st = if (shiftState == 0) Style.SPECIAL else Style.LETTER
-            addView(key(label, 1.5f, st, 20f) { onShift() })
+            addView(iconKey(kind, 1.5f, st) { onShift() })
             rows[2].forEach { addView(letterKey(it)) }
             addView(backspace(1.5f))
         })
@@ -590,18 +664,18 @@ class KeyboardService : InputMethodService() {
                 val q = key("?", 1f, Style.LETTER, 22f, true, alts = listOf("!")) { type("?") }
                 setHint(q, "!")
                 addView(q)
-                addView(key("↵", 1.6f, Style.ACCENT, 22f) { enter() })
+                addView(returnKey(1.6f))
             }
             Layer.EMOJI -> {
                 addView(key(if (russian) "АБВ" else "ABC", 2f, Style.SPECIAL, 16f) { layer = Layer.LETTERS; build() })
                 addView(spaceKey(4.4f))
                 addView(backspace(1.6f))
-                addView(key("↵", 2f, Style.ACCENT, 22f) { enter() })
+                addView(returnKey(2f))
             }
             else -> {
                 addView(key(if (russian) "АБВ" else "ABC", 2f, Style.SPECIAL, 16f) { layer = Layer.LETTERS; build() })
                 addView(spaceKey(6f))
-                addView(key("↵", 2f, Style.ACCENT, 22f) { enter() })
+                addView(returnKey(2f))
             }
         }
     }
@@ -622,7 +696,7 @@ class KeyboardService : InputMethodService() {
         val t = if (shifted) c.uppercaseChar().toString() else c.toString()
         val alts = (if (russian) ruAlts else enAlts)[c].orEmpty()
             .map { if (shifted) it.uppercase() else it }
-        val b = key(t, 1f, Style.LETTER, 22f, true, alts = alts) {
+        val b = key(t, 1f, Style.LETTER, 23f, true, alts = alts) {
             type(t)
             if (shiftState == 1) {
                 shiftState = 0
@@ -634,7 +708,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun symbolKey(c: Char, weight: Float) =
-        key(c.toString(), weight, Style.LETTER, 22f, true) { type(c.toString()) }
+        key(c.toString(), weight, Style.LETTER, 23f, true) { type(c.toString()) }
 
     private fun setHint(b: IconButton, hint: String?) {
         b.cornerHint = hint
@@ -644,12 +718,13 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun backspace(weight: Float): Button {
-        val b = key("⌫", weight, Style.SPECIAL, 20f) { }
+        val b = key("", weight, Style.SPECIAL, 20f) { }
+        b.icon = IconDrawable(Ic.BACKSPACE, textColor)
         b.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
-                    feedback(v)
+                    feedback(v, AudioManager.FX_KEYPRESS_DELETE)
                     deleteOne()
                     handler.postDelayed(repeatDelete, 400)
                 }
@@ -676,7 +751,7 @@ class KeyboardService : InputMethodService() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
-                    feedback(v)
+                    feedback(v, AudioManager.FX_KEYPRESS_SPACEBAR)
                     downX = e.x
                     lastX = e.x
                     acc = 0f
@@ -703,7 +778,7 @@ class KeyboardService : InputMethodService() {
                 }
                 MotionEvent.ACTION_UP -> {
                     v.isPressed = false
-                    if (!swiping) type(" ")
+                    if (!swiping) typeSpace()
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
@@ -720,12 +795,16 @@ class KeyboardService : InputMethodService() {
         weight: Float,
         style: Style,
         heightDp: Int = KEY_H,
+        fx: Int = AudioManager.FX_KEYPRESS_STANDARD,
         onClick: () -> Unit
     ): IconButton {
-        val b = key("", weight, style, 14f, false, heightDp) { onClick() }
+        val b = key("", weight, style, 14f, false, heightDp, fx = fx) { onClick() }
         b.icon = IconDrawable(kind, if (style == Style.ACCENT) Color.WHITE else textColor)
         return b
     }
+
+    private fun returnKey(weight: Float) =
+        iconKey(Ic.RETURN, weight, Style.ACCENT, KEY_H, AudioManager.FX_KEYPRESS_RETURN) { enter() }
 
     // instant = true: символ вводится в момент касания (быстро и без промахов).
     // instant = false: действие срабатывает при отпускании (для переключателей).
@@ -738,6 +817,7 @@ class KeyboardService : InputMethodService() {
         instant: Boolean = false,
         heightDp: Int = KEY_H,
         alts: List<String> = emptyList(),
+        fx: Int = AudioManager.FX_KEYPRESS_STANDARD,
         onClick: () -> Unit
     ): IconButton = IconButton(this).apply {
         val btn = this
@@ -751,7 +831,9 @@ class KeyboardService : InputMethodService() {
         text = label
         isAllCaps = false
         textSize = size
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = if (style == Style.LETTER && size >= 20f)
+            Typeface.create("sans-serif", Typeface.NORMAL)
+        else Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(if (style == Style.ACCENT) Color.WHITE else textColor)
         stateListAnimator = null
         minWidth = 0
@@ -777,7 +859,7 @@ class KeyboardService : InputMethodService() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
-                    feedback(v)
+                    feedback(v, fx)
                     longPressed = false
                     if (instant) {
                         if (style == Style.LETTER && label.length == 1) showPreview(v, label)
@@ -825,13 +907,18 @@ class KeyboardService : InputMethodService() {
     }
 
     // Видимая часть клавиши меньше ячейки: отступы рисуются внутри, а не снаружи.
-    private fun face(color: Int, vIn: Int) = InsetDrawable(
-        GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(8).toFloat()
-        },
-        dp(3), dp(vIn), dp(3), dp(vIn)
-    )
+    // Тонкая тёмная кромка снизу даёт объём, как у клавиш айфона.
+    private fun face(color: Int, vIn: Int): InsetDrawable {
+        val r = dp(6).toFloat()
+        val top = GradientDrawable().apply { setColor(color); cornerRadius = r }
+        val inner: Drawable = if (Color.alpha(color) == 0) {
+            top
+        } else {
+            val sh = GradientDrawable().apply { setColor(shadowColor); cornerRadius = r }
+            LayerDrawable(arrayOf(sh, top)).apply { setLayerInset(1, 0, 0, 0, dp(1)) }
+        }
+        return InsetDrawable(inner, dp(3), dp(vIn), dp(3), dp(vIn))
+    }
 
     private fun row() = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -848,28 +935,36 @@ class KeyboardService : InputMethodService() {
     private fun showPreview(v: View, label: String) {
         hidePreview()
         try {
-            val w = dp(54)
-            val h = dp(64)
+            val vIn = dp(5)
+            val sideIn = dp(3)
+            val keyH = v.height - vIn * 2
+            val headH = dp(54)
+            val neck = dp(14)
+            val w = (v.width - sideIn * 2 + dp(26)).coerceAtLeast(dp(54))
+            val h = (headH - neck) + keyH
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            val keyL = loc[0] + sideIn
+            val keyR = loc[0] + v.width - sideIn
+            val screenW = resources.displayMetrics.widthPixels
+            val x = ((keyL + keyR) / 2 - w / 2).coerceIn(0, screenW - w)
+            val y = loc[1] + v.height - vIn - h
             val tv = TextView(this).apply {
                 text = label
                 textSize = 30f
-                gravity = Gravity.CENTER
+                includeFontPadding = false
+                gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
+                setPadding(0, dp(9), 0, 0)
                 setTextColor(textColor)
-                background = GradientDrawable().apply {
-                    setColor(previewColor)
-                    cornerRadius = dp(12).toFloat()
-                }
+                background = BalloonDrawable(
+                    previewColor, (keyL - x).toFloat(), (keyR - x).toFloat(),
+                    headH.toFloat(), neck.toFloat(), dp(10).toFloat()
+                )
             }
             val pw = PopupWindow(tv, w, h, false).apply {
                 isTouchable = false
                 isClippingEnabled = false
-                elevation = dp(6).toFloat()
             }
-            val loc = IntArray(2)
-            v.getLocationOnScreen(loc)
-            val screenW = resources.displayMetrics.widthPixels
-            val x = (loc[0] + v.width / 2 - w / 2).coerceIn(0, screenW - w)
-            val y = loc[1] - h + dp(6)
             pw.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
             preview = pw
         } catch (_: Exception) {
@@ -1045,14 +1140,14 @@ class KeyboardService : InputMethodService() {
         build()
     }
 
-    private fun feedback(v: View) {
+    private fun feedback(v: View, fx: Int = AudioManager.FX_KEYPRESS_STANDARD) {
         @Suppress("DEPRECATION")
         v.performHapticFeedback(
             HapticFeedbackConstants.KEYBOARD_TAP,
             HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
         )
         (getSystemService(AUDIO_SERVICE) as AudioManager)
-            .playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD)
+            .playSoundEffect(fx)
     }
 
     // Текст идёт в поле ввода, а в режиме редактирования записи, в её буфер
@@ -1062,6 +1157,44 @@ class KeyboardService : InputMethodService() {
             refreshEdit()
         } else {
             currentInputConnection?.commitText(text, 1)
+            scheduleAutoCaps()
+        }
+    }
+
+    // Двойной пробел после слова ставит точку и пробел
+    private fun typeSpace() {
+        val now = System.currentTimeMillis()
+        if (!editing && now - lastSpaceTime < 500) {
+            val ic = currentInputConnection
+            val before = ic?.getTextBeforeCursor(2, 0)
+            if (ic != null && before != null && before.length == 2 &&
+                before[1] == ' ' && before[0].isLetterOrDigit()
+            ) {
+                ic.deleteSurroundingText(1, 0)
+                ic.commitText(". ", 1)
+                lastSpaceTime = 0L
+                scheduleAutoCaps()
+                return
+            }
+        }
+        lastSpaceTime = now
+        type(" ")
+    }
+
+    // Авто-заглавная буква в начале предложения (если поле ввода это допускает)
+    private fun scheduleAutoCaps() {
+        handler.post { autoCaps() }
+    }
+
+    private fun autoCaps() {
+        if (editing || layer != Layer.LETTERS || shiftState == 2) return
+        val ic = currentInputConnection ?: return
+        val info = currentInputEditorInfo ?: return
+        if ((info.inputType and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) return
+        val target = if (ic.getCursorCapsMode(info.inputType) != 0) 1 else 0
+        if (target != shiftState) {
+            shiftState = target
+            if (::root.isInitialized) build()
         }
     }
 
@@ -1075,6 +1208,7 @@ class KeyboardService : InputMethodService() {
         val sel = ic.getSelectedText(0)
         if (sel != null && sel.isNotEmpty()) ic.commitText("", 1)
         else ic.deleteSurroundingText(1, 0)
+        scheduleAutoCaps()
     }
 
     private fun enter() {
@@ -1094,6 +1228,7 @@ class KeyboardService : InputMethodService() {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
         }
+        scheduleAutoCaps()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
