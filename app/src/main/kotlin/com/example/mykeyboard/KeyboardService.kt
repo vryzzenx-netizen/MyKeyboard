@@ -38,20 +38,21 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.abs
 
 // ============================================================
 //  Значки (рисуются кодом, отдельные файлы не нужны)
 // ============================================================
 
-internal enum class Ic { COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE }
+internal enum class Ic { COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE, SMILE, GLOBE }
 
-internal class IconDrawable(private val kind: Ic, color: Int) : Drawable() {
+internal class IconDrawable(private val kind: Ic, tint: Int) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         strokeWidth = 1.9f
-        this.color = color
+        this.color = tint
     }
     private val path = Path()
 
@@ -123,6 +124,21 @@ internal class IconDrawable(private val kind: Ic, color: Int) : Drawable() {
                 c.drawLine(6f, 6f, 18f, 18f, p)
                 c.drawLine(18f, 6f, 6f, 18f, p)
             }
+            Ic.SMILE -> {
+                c.drawCircle(12f, 12f, 8.5f, p)
+                p.style = Paint.Style.FILL
+                c.drawCircle(9.1f, 10.2f, 1.1f, p)
+                c.drawCircle(14.9f, 10.2f, 1.1f, p)
+                p.style = Paint.Style.STROKE
+                path.reset()
+                path.moveTo(8.3f, 14f); path.quadTo(12f, 18.2f, 15.7f, 14f)
+                c.drawPath(path, p)
+            }
+            Ic.GLOBE -> {
+                c.drawCircle(12f, 12f, 8.5f, p)
+                c.drawLine(3.5f, 12f, 20.5f, 12f, p)
+                c.drawOval(RectF(8f, 3.5f, 16f, 20.5f), p)
+            }
         }
         c.restore()
     }
@@ -133,13 +149,24 @@ internal class IconDrawable(private val kind: Ic, color: Int) : Drawable() {
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
-// Кнопка, которая умеет рисовать значок строго по центру
+// Кнопка: может рисовать значок по центру и маленькую подсказку в углу
 internal class IconButton(context: Context) : Button(context) {
     var icon: Drawable? = null
+    var cornerHint: String? = null
+    var cornerHintColor: Int = Color.GRAY
+    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.RIGHT }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val density = resources.displayMetrics.density
+        val h = cornerHint
+        if (h != null) {
+            hintPaint.textSize = 10f * density
+            hintPaint.color = cornerHintColor
+            canvas.drawText(h, width - 8f * density, 16f * density, hintPaint)
+        }
         val d = icon ?: return
-        val s = (22 * resources.displayMetrics.density).toInt()
+        val s = (22 * density).toInt()
         val l = (width - s) / 2
         val t = (height - s) / 2
         d.setBounds(l, t, l + s, t + s)
@@ -147,18 +174,22 @@ internal class IconButton(context: Context) : Button(context) {
     }
 }
 
+internal class EmojiCat(val icon: String, val items: List<String>)
+
 // ============================================================
 //  Клавиатура
 // ============================================================
 
 class KeyboardService : InputMethodService() {
 
-    private enum class Layer { LETTERS, NUMBERS, SYMBOLS, CLIP }
+    private enum class Layer { LETTERS, NUMBERS, SYMBOLS, CLIP, EMOJI }
     private enum class Style { LETTER, SPECIAL, ACCENT }
 
     private companion object {
         const val KEY_H = 52   // высота ряда клавиш, dp
         const val BAR_H = 40   // высота верхней панели, dp
+        const val EMOJI_H = 46 // высота ячейки смайла, dp
+        const val EMOJI_COLS = 8
     }
 
     private var layer = Layer.LETTERS
@@ -168,6 +199,13 @@ class KeyboardService : InputMethodService() {
     private lateinit var root: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
     private var preview: PopupWindow? = null
+    private var activeLong: Runnable? = null
+
+    // всплывающий выбор доп. символов (удержание)
+    private var altCells: List<TextView> = emptyList()
+    private var altLeft = 0
+    private var altCellW = 0
+    private var altSel = 0
 
     // буфер обмена
     private val clipHistory = mutableListOf<String>()
@@ -180,6 +218,10 @@ class KeyboardService : InputMethodService() {
     private val editBuf = StringBuilder()
     private var editView: TextView? = null
     private val editing get() = editIndex >= 0
+
+    // смайлы
+    private var emojiCat = 1
+    private val emojiRecent = mutableListOf<String>()
 
     // цвета
     private var bgColor = 0
@@ -195,6 +237,74 @@ class KeyboardService : InputMethodService() {
     private val ruRows = listOf("йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю")
     private val enRows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
     private val symbolRows = listOf("[]{}#%^*+=", "_\\|~<>€£¥•", ".,?!'")
+
+    // Удержание буквы: сначала «ё» (для е), потом цифры и знаки
+    private val ruAlts: Map<Char, List<String>> = mapOf(
+        'й' to listOf("1"), 'ц' to listOf("2"), 'у' to listOf("3"), 'к' to listOf("4"),
+        'е' to listOf("ё", "5"), 'н' to listOf("6"), 'г' to listOf("7"), 'ш' to listOf("8"),
+        'щ' to listOf("9"), 'з' to listOf("0"), 'х' to listOf("["), 'ъ' to listOf("]"),
+        'ф' to listOf("@"), 'ы' to listOf("#"), 'в' to listOf("₽"), 'а' to listOf("%"),
+        'п' to listOf("&"), 'р' to listOf("*"), 'о' to listOf("("), 'л' to listOf(")"),
+        'д' to listOf("-"), 'ж' to listOf("+"), 'э' to listOf("="),
+        'я' to listOf("~"), 'ч' to listOf("\""), 'с' to listOf("'"), 'м' to listOf(":"),
+        'и' to listOf(";"), 'т' to listOf("/"), 'ь' to listOf("_"), 'б' to listOf(","),
+        'ю' to listOf(".")
+    )
+    private val enAlts: Map<Char, List<String>> = mapOf(
+        'q' to listOf("1"), 'w' to listOf("2"), 'e' to listOf("3"), 'r' to listOf("4"),
+        't' to listOf("5"), 'y' to listOf("6"), 'u' to listOf("7"), 'i' to listOf("8"),
+        'o' to listOf("9"), 'p' to listOf("0"),
+        'a' to listOf("@"), 's' to listOf("#"), 'd' to listOf("\$"), 'f' to listOf("%"),
+        'g' to listOf("&"), 'h' to listOf("*"), 'j' to listOf("("), 'k' to listOf(")"),
+        'l' to listOf("'"),
+        'z' to listOf("-"), 'x' to listOf("+"), 'c' to listOf("="), 'v' to listOf("/"),
+        'b' to listOf(":"), 'n' to listOf(";"), 'm' to listOf("\"")
+    )
+
+    private val emojiCats = listOf(
+        EmojiCat("🕘", emptyList()), // недавние
+        EmojiCat(
+            "😀",
+            ("😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😝 😜 🤪 🤨 🧐 🤓 😎 🤩 🥳 " +
+                "😏 😒 😞 😔 😟 😕 🙁 😣 😖 😫 😩 🥺 😢 😭 😤 😠 😡 🤬 🤯 😳 🥵 🥶 😱 😨 😰 😥 😓 🤗 🤔 🤭 🤫 " +
+                "😶 😐 😑 😬 🙄 😯 😲 😴 🤤 😪 😵 🤐 🤢 🤮 🤧 😷 🤒 🤕 🤑 🤠 😈 👿 💀 👻 👽 🤖 💩 🤡").split(" ")
+        ),
+        EmojiCat(
+            "👍",
+            ("👍 👎 👌 \u270C\uFE0F 🤞 🤟 🤘 🤙 👈 👉 👆 👇 \u261D\uFE0F ✋ 🤚 🖖 👋 🤝 🙏 💪 👏 🙌 👐 🤲 ✊ 👊 🤛 🤜 " +
+                "🙋 🙆 🙅 🤷 🤦 🙇 💁 👶 👦 👧 👨 👩 👴 👵 👀 👅 👄 👂 👃 🧠").split(" ")
+        ),
+        EmojiCat(
+            "\u2764\uFE0F",
+            ("\u2764\uFE0F 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 \u2763\uFE0F 💕 💞 💓 💗 💖 💘 💝 💟 ✨ ⭐ 🌟 💫 ⚡ 🔥 💥 💢 " +
+                "💯 ✅ ❌ ❓ ❗ \u203C\uFE0F \u26A0\uFE0F 🔔 🎉 🎊 🎁 🏆 🥇 🎯 💤 💦 💨").split(" ")
+        ),
+        EmojiCat(
+            "🐶",
+            ("🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🙈 🙉 🙊 🐔 🐧 🐦 🐤 🦆 🦅 🦉 🦇 🐺 🐗 🐴 🦄 🐝 🐛 🦋 " +
+                "🐌 🐞 🐜 🐢 🐍 🦎 🐙 🦑 🦀 🐠 🐟 🐬 🐳 🦈 🐊 🐘 🦒 🐑 🐐 🌵 🌲 🌳 🌴 🌱 🌿 🍀 🍁 🍂 🌺 🌻 🌹 🌷 🌸 🌼 " +
+                "🌞 🌝 🌈 \u2601\uFE0F \u2744\uFE0F 💧 🌊").split(" ")
+        ),
+        EmojiCat(
+            "🍔",
+            ("🍏 🍎 🍐 🍊 🍋 🍌 🍉 🍇 🍓 🍈 🍒 🍑 🍍 🥝 🍅 🥑 🍆 🥔 🥕 🌽 🥒 🍄 🥜 🍞 🥐 🥖 🧀 🥚 🍳 🥓 🍔 🍟 🍕 " +
+                "🌭 🥪 🌮 🌯 🍝 🍜 🍲 🍣 🍱 🍤 🍙 🍚 🍦 🍧 🍨 🍩 🍪 🎂 🍰 🍫 🍬 🍭 🍮 🍯 🍼 ☕ 🍵 🍶 🍺 🍻 🥂 🍷 🍸 🍹 🥤").split(" ")
+        ),
+        EmojiCat(
+            "⚽",
+            ("⚽ 🏀 🏈 ⚾ 🎾 🏐 🏉 🎱 🏓 🏸 🥅 🏒 ⛳ 🏹 🎣 🥊 🥋 🎿 🏂 🎮 🎲 🎳 🎰 🎨 🎭 🎤 🎧 🎸 🎹 🎺 🎻 🥁 🎬 🎪").split(" ")
+        ),
+        EmojiCat(
+            "🚗",
+            ("🚗 🚕 🚙 🚌 🚎 🚓 🚑 🚒 🚐 🚚 🚛 🚜 🛵 🚲 \u2708\uFE0F 🚀 🛸 🚁 ⛵ 🚤 🚂 🚆 🚇 🚊 🏠 🏡 🏢 🏥 🏦 🏨 🏪 🏫 " +
+                "⛪ 🗼 🗽 🌉 🎡 🎢 🌋 🗻").split(" ")
+        ),
+        EmojiCat(
+            "💡",
+            ("⌚ 📱 💻 🖥 🖨 🖱 💾 📷 📸 📹 🎥 📞 \u260E\uFE0F 📺 📻 ⏰ 🔋 🔌 💡 🔦 💰 💵 💳 💎 🔧 🔨 \u2699\uFE0F 🔑 🔒 🔓 " +
+                "📌 📎 \u2702\uFE0F 📝 📖 📚 📅 📦 📬 🎈 🛒 🚪").split(" ")
+        )
+    )
 
     private val repeatDelete = object : Runnable {
         override fun run() {
@@ -286,6 +396,8 @@ class KeyboardService : InputMethodService() {
     // ---------- раскладки ----------
 
     private fun build() {
+        activeLong?.let { handler.removeCallbacks(it) }
+        activeLong = null
         hidePreview()
         updateTheme()
         root.setBackgroundColor(bgColor)
@@ -294,7 +406,8 @@ class KeyboardService : InputMethodService() {
 
         // Панель буфера обмена: только на цифрах/символах/в истории
         if (editing) root.addView(editBar())
-        else if (layer != Layer.LETTERS) root.addView(toolbar())
+        else if (layer == Layer.NUMBERS || layer == Layer.SYMBOLS || layer == Layer.CLIP)
+            root.addView(toolbar())
 
         when (layer) {
             Layer.LETTERS -> buildLetters()
@@ -307,6 +420,7 @@ class KeyboardService : InputMethodService() {
             )
             Layer.SYMBOLS -> buildPunct(symbolRows, "123", Layer.NUMBERS)
             Layer.CLIP -> buildClip()
+            Layer.EMOJI -> buildEmoji()
         }
         root.addView(bottomRow())
     }
@@ -375,13 +489,7 @@ class KeyboardService : InputMethodService() {
     // История буфера: прокручиваемый список. Нажатие на текст вставляет его,
     // карандаш редактирует, корзина удаляет.
     private fun buildClip() {
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(KEY_H * 3)
-            )
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-        }
+        val scroll = makeScroll()
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (clipHistory.isEmpty()) {
             list.addView(row().apply {
@@ -412,19 +520,89 @@ class KeyboardService : InputMethodService() {
         addView(iconKey(Ic.TRASH, 1f, Style.SPECIAL) { deleteClip(index) })
     }
 
-    private fun bottomRow() = row().apply {
-        val spaceLabel = if (russian) "пробел" else "space"
-        if (layer == Layer.LETTERS) {
-            addView(key("123", 1.6f, Style.SPECIAL, 16f) { layer = Layer.NUMBERS; build() })
-            addView(key("🌐", 1.2f, Style.SPECIAL, 18f) { russian = !russian; shiftState = 0; build() })
-            addView(key(spaceLabel, 4.6f, Style.LETTER, 16f, true) { type(" ") })
-            // Одна клавиша: касание даёт «?», удержание даёт «!»
-            addView(key("?", 1f, Style.LETTER, 22f, altLabel = "!", onLong = { type("!") }) { type("?") })
-            addView(key("↵", 1.6f, Style.ACCENT, 22f) { enter() })
+    // Панель смайлов: вкладки категорий + прокручиваемая сетка
+    private fun buildEmoji() {
+        root.addView(row().apply {
+            emojiCats.forEachIndexed { i, cat ->
+                val st = if (i == emojiCat) Style.LETTER else Style.SPECIAL
+                addView(key(cat.icon, 1f, st, 17f, false, BAR_H) { emojiCat = i; build() })
+            }
+        })
+        val scroll = makeScroll()
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val items = if (emojiCat == 0) emojiRecent.toList() else emojiCats[emojiCat].items
+        if (items.isEmpty()) {
+            list.addView(row().apply {
+                addView(key(
+                    if (russian) "Здесь будут недавние смайлы" else "Recent emoji will appear here",
+                    1f, Style.SPECIAL, 15f
+                ) { })
+            })
         } else {
-            addView(key(if (russian) "АБВ" else "ABC", 2f, Style.SPECIAL, 16f) { layer = Layer.LETTERS; build() })
-            addView(key(spaceLabel, 6f, Style.LETTER, 16f, true) { type(" ") })
-            addView(key("↵", 2f, Style.ACCENT, 22f) { enter() })
+            items.chunked(EMOJI_COLS).forEach { chunk ->
+                list.addView(row().apply {
+                    chunk.forEach { addView(emojiCell(it)) }
+                    repeat(EMOJI_COLS - chunk.size) {
+                        addView(View(this@KeyboardService).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, dp(EMOJI_H), 1f)
+                        })
+                    }
+                })
+            }
+        }
+        scroll.addView(list)
+        root.addView(scroll)
+    }
+
+    // Смайл вставляется при отпускании, чтобы прокрутка списка не вводила лишнее
+    private fun emojiCell(e: String): IconButton {
+        val b = key(e, 1f, Style.LETTER, 26f, false, EMOJI_H) {
+            type(e)
+            addRecentEmoji(e)
+        }
+        b.background = keyBg(Color.TRANSPARENT, pressedLetter, 3)
+        b.setPadding(0, 0, 0, 0)
+        return b
+    }
+
+    private fun addRecentEmoji(e: String) {
+        emojiRecent.remove(e)
+        emojiRecent.add(0, e)
+        while (emojiRecent.size > 24) emojiRecent.removeAt(emojiRecent.size - 1)
+    }
+
+    private fun makeScroll() = ScrollView(this).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(KEY_H * 3)
+        )
+        isVerticalScrollBarEnabled = false
+        overScrollMode = View.OVER_SCROLL_NEVER
+    }
+
+    private fun bottomRow() = row().apply {
+        when (layer) {
+            Layer.LETTERS -> {
+                addView(key("123", 1.6f, Style.SPECIAL, 16f) { layer = Layer.NUMBERS; build() })
+                addView(iconKey(Ic.GLOBE, 1.2f, Style.SPECIAL) { russian = !russian; shiftState = 0; build() })
+                addView(iconKey(Ic.SMILE, 1.2f, Style.SPECIAL) { layer = Layer.EMOJI; build() })
+                addView(spaceKey(3.4f))
+                // Одна клавиша: касание даёт «?», удержание даёт «!»
+                val q = key("?", 1f, Style.LETTER, 22f, true, alts = listOf("!")) { type("?") }
+                setHint(q, "!")
+                addView(q)
+                addView(key("↵", 1.6f, Style.ACCENT, 22f) { enter() })
+            }
+            Layer.EMOJI -> {
+                addView(key(if (russian) "АБВ" else "ABC", 2f, Style.SPECIAL, 16f) { layer = Layer.LETTERS; build() })
+                addView(spaceKey(4.4f))
+                addView(backspace(1.6f))
+                addView(key("↵", 2f, Style.ACCENT, 22f) { enter() })
+            }
+            else -> {
+                addView(key(if (russian) "АБВ" else "ABC", 2f, Style.SPECIAL, 16f) { layer = Layer.LETTERS; build() })
+                addView(spaceKey(6f))
+                addView(key("↵", 2f, Style.ACCENT, 22f) { enter() })
+            }
         }
     }
 
@@ -440,18 +618,30 @@ class KeyboardService : InputMethodService() {
     // ---------- клавиши ----------
 
     private fun letterKey(c: Char): Button {
-        val t = if (shiftState != 0) c.uppercaseChar().toString() else c.toString()
-        return key(t, 1f, Style.LETTER, 22f, true) {
+        val shifted = shiftState != 0
+        val t = if (shifted) c.uppercaseChar().toString() else c.toString()
+        val alts = (if (russian) ruAlts else enAlts)[c].orEmpty()
+            .map { if (shifted) it.uppercase() else it }
+        val b = key(t, 1f, Style.LETTER, 22f, true, alts = alts) {
             type(t)
             if (shiftState == 1) {
                 shiftState = 0
                 handler.postDelayed({ build() }, 150)
             }
         }
+        setHint(b, alts.firstOrNull())
+        return b
     }
 
     private fun symbolKey(c: Char, weight: Float) =
         key(c.toString(), weight, Style.LETTER, 22f, true) { type(c.toString()) }
+
+    private fun setHint(b: IconButton, hint: String?) {
+        b.cornerHint = hint
+        b.cornerHintColor = Color.argb(
+            130, Color.red(textColor), Color.green(textColor), Color.blue(textColor)
+        )
+    }
 
     private fun backspace(weight: Float): Button {
         val b = key("⌫", weight, Style.SPECIAL, 20f) { }
@@ -466,6 +656,57 @@ class KeyboardService : InputMethodService() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
                     handler.removeCallbacks(repeatDelete)
+                }
+            }
+            true
+        }
+        return b
+    }
+
+    // Пробел без надписи. Касание ставит пробел, а свайп вправо/влево двигает курсор.
+    private fun spaceKey(weight: Float): IconButton {
+        val b = key("", weight, Style.LETTER, 16f) { }
+        var downX = 0f
+        var lastX = 0f
+        var acc = 0f
+        var swiping = false
+        val step = dp(11).toFloat()
+        val startDist = dp(8).toFloat()
+        b.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    feedback(v)
+                    downX = e.x
+                    lastX = e.x
+                    acc = 0f
+                    swiping = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!editing) {
+                        if (!swiping && abs(e.x - downX) > startDist) swiping = true
+                        if (swiping) {
+                            acc += e.x - lastX
+                            while (acc >= step) {
+                                sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
+                                acc -= step
+                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                            while (acc <= -step) {
+                                sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+                                acc += step
+                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        }
+                        lastX = e.x
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.isPressed = false
+                    if (!swiping) type(" ")
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
                 }
             }
             true
@@ -488,7 +729,7 @@ class KeyboardService : InputMethodService() {
 
     // instant = true: символ вводится в момент касания (быстро и без промахов).
     // instant = false: действие срабатывает при отпускании (для переключателей).
-    // altLabel/onLong: удержание клавиши (≈0,35 с) даёт запасной символ.
+    // alts: удержание клавиши (≈0,35 с) открывает выбор запасных символов.
     private fun key(
         label: String,
         weight: Float,
@@ -496,8 +737,7 @@ class KeyboardService : InputMethodService() {
         size: Float = 22f,
         instant: Boolean = false,
         heightDp: Int = KEY_H,
-        altLabel: String? = null,
-        onLong: (() -> Unit)? = null,
+        alts: List<String> = emptyList(),
         onClick: () -> Unit
     ): IconButton = IconButton(this).apply {
         val btn = this
@@ -505,7 +745,8 @@ class KeyboardService : InputMethodService() {
         val longRunnable = Runnable {
             longPressed = true
             feedback(btn)
-            if (altLabel != null) showPreview(btn, altLabel)
+            if (instant) deleteOne() // убираем букву, введённую при касании
+            showAlts(btn, alts)
         }
         text = label
         isAllCaps = false
@@ -541,24 +782,36 @@ class KeyboardService : InputMethodService() {
                     if (instant) {
                         if (style == Style.LETTER && label.length == 1) showPreview(v, label)
                         onClick()
-                    } else if (altLabel != null) {
-                        showPreview(v, label)
+                    }
+                    if (alts.isNotEmpty()) {
+                        activeLong = longRunnable
                         handler.postDelayed(longRunnable, 350)
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (longPressed && alts.size > 1) {
+                        val idx = ((e.rawX - altLeft) / altCellW).toInt().coerceIn(0, alts.size - 1)
+                        if (idx != altSel) highlightAlt(idx)
                     }
                 }
                 MotionEvent.ACTION_UP -> {
                     v.isPressed = false
                     handler.removeCallbacks(longRunnable)
+                    activeLong = null
+                    val chosen = if (longPressed) alts.getOrNull(altSel) else null
                     hidePreview()
-                    val inside = e.x >= 0f && e.x <= v.width.toFloat() &&
-                        e.y >= 0f && e.y <= v.height.toFloat()
-                    if (!instant && inside) {
-                        if (longPressed && onLong != null) onLong() else onClick()
+                    if (chosen != null) {
+                        type(chosen)
+                    } else if (!instant && !longPressed) {
+                        val inside = e.x >= 0f && e.x <= v.width.toFloat() &&
+                            e.y >= 0f && e.y <= v.height.toFloat()
+                        if (inside) onClick()
                     }
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
                     handler.removeCallbacks(longRunnable)
+                    activeLong = null
                     hidePreview()
                 }
             }
@@ -590,7 +843,7 @@ class KeyboardService : InputMethodService() {
         setOnTouchListener { _, e -> forwardTo.dispatchTouchEvent(e); true }
     }
 
-    // ---------- всплывающая буква над клавишей ----------
+    // ---------- всплывающие подсказки над клавишей ----------
 
     private fun showPreview(v: View, label: String) {
         hidePreview()
@@ -623,9 +876,76 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    // Панель выбора запасных символов. Можно просто отпустить палец
+    // (введётся первый) или сдвинуть палец на нужный символ.
+    private fun showAlts(v: View, alts: List<String>) {
+        if (alts.isEmpty()) return
+        hidePreview()
+        try {
+            val cw = dp(44)
+            val ch = dp(56)
+            val pad = dp(4)
+            val cells = alts.map { a ->
+                TextView(this).apply {
+                    text = a
+                    textSize = 24f
+                    gravity = Gravity.CENTER
+                    setTextColor(textColor)
+                    layoutParams = LinearLayout.LayoutParams(cw, ch)
+                }
+            }
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = GradientDrawable().apply {
+                    setColor(previewColor)
+                    cornerRadius = dp(12).toFloat()
+                }
+                setPadding(pad, pad, pad, pad)
+                cells.forEach { addView(it) }
+            }
+            val totalW = cw * alts.size + pad * 2
+            val totalH = ch + pad * 2
+            val pw = PopupWindow(box, totalW, totalH, false).apply {
+                isTouchable = false
+                isClippingEnabled = false
+                elevation = dp(6).toFloat()
+            }
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            val screenW = resources.displayMetrics.widthPixels
+            val x = (loc[0] + v.width / 2 - totalW / 2).coerceIn(0, screenW - totalW)
+            val y = loc[1] - totalH + dp(6)
+            pw.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
+            preview = pw
+            altCells = cells
+            altLeft = x + pad
+            altCellW = cw
+            highlightAlt(0)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun highlightAlt(index: Int) {
+        altSel = index
+        altCells.forEachIndexed { i, tv ->
+            if (i == index) {
+                tv.background = GradientDrawable().apply {
+                    setColor(accentColor)
+                    cornerRadius = dp(8).toFloat()
+                }
+                tv.setTextColor(Color.WHITE)
+            } else {
+                tv.background = null
+                tv.setTextColor(textColor)
+            }
+        }
+    }
+
     private fun hidePreview() {
         try { preview?.dismiss() } catch (_: Exception) { }
         preview = null
+        altCells = emptyList()
+        altSel = 0
     }
 
     // ---------- буфер обмена ----------
