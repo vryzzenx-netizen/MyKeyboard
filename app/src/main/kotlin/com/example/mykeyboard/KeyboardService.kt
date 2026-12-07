@@ -739,7 +739,7 @@ class KeyboardService : InputMethodService() {
                 addView(returnKey(2f))
             }
             Layer.LETTERS -> {
-                addView(key("#1?", 1.35f, Style.MOD, 16f) { layer = Layer.NUMBERS; build() })
+                addView(key("123", 1.35f, Style.MOD, 17f) { layer = Layer.NUMBERS; build() })
                 val smile = iconKey(Ic.SMILE_FILL, 1f, Style.MOD) { layer = Layer.EMOJI; build() }
                 smile.iconDp = 24
                 addView(smile)
