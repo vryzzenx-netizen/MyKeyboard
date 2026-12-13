@@ -24,6 +24,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -54,7 +55,7 @@ import kotlin.math.abs
 
 internal enum class Ic {
     COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE, SMILE, GLOBE,
-    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN, SMILE_FILL, SEARCH
+    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN, SMILE_FILL, SEARCH, VIBRO
 }
 
 internal class IconDrawable(private val kind: Ic, tint: Int, private val inner: Int = Color.TRANSPARENT) : Drawable() {
@@ -195,6 +196,15 @@ internal class IconDrawable(private val kind: Ic, tint: Int, private val inner: 
                 c.drawCircle(10.5f, 10.5f, 5.8f, p)
                 c.drawLine(14.8f, 14.8f, 19.5f, 19.5f, p)
             }
+            Ic.VIBRO -> {
+                c.drawRoundRect(RectF(8.2f, 4f, 15.8f, 20f), 2.2f, 2.2f, p)
+                path.reset()
+                path.moveTo(5.4f, 9f); path.quadTo(4.2f, 12f, 5.4f, 15f)
+                path.moveTo(18.6f, 9f); path.quadTo(19.8f, 12f, 18.6f, 15f)
+                path.moveTo(2.8f, 8f); path.quadTo(1.2f, 12f, 2.8f, 16f)
+                path.moveTo(21.2f, 8f); path.quadTo(22.8f, 12f, 21.2f, 16f)
+                c.drawPath(path, p)
+            }
         }
         c.restore()
     }
@@ -287,6 +297,7 @@ class KeyboardService : InputMethodService() {
     private var shiftState = 0 // 0 выкл, 1 одна заглавная, 2 Caps Lock
     private var lastShiftTap = 0L
     private var lastSpaceTime = 0L
+    private val prefs by lazy { getSharedPreferences("keyboard_prefs", MODE_PRIVATE) }
     private var shownLayer: Layer? = null
     private lateinit var root: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
@@ -420,6 +431,11 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        hapMode = try {
+            HapMode.values().getOrElse(prefs.getInt("hap", HapMode.SOFT.ordinal)) { HapMode.SOFT }
+        } catch (_: Exception) {
+            HapMode.SOFT
+        }
         try { clipboard.addPrimaryClipChangedListener(clipListener) } catch (_: Exception) { }
     }
 
@@ -593,6 +609,10 @@ class KeyboardService : InputMethodService() {
         addView(iconKey(Ic.HISTORY, 1f, st, BAR_H) {
             layer = if (layer == Layer.CLIP) Layer.NUMBERS else Layer.CLIP
             build()
+        })
+        // Режим вибрации: каждое нажатие переключает на следующий и показывает его
+        addView(iconKey(Ic.VIBRO, 1f, if (hapMode == HapMode.OFF) Style.SPECIAL else Style.LIGHT, BAR_H) {
+            cycleHaptic()
         })
     }
 
@@ -1281,6 +1301,14 @@ class KeyboardService : InputMethodService() {
 
     private enum class Hap { LETTER, SPACE, DELETE, RETURN, MODE, POP, TICK }
 
+    // SYSTEM: родной отклик системы Xiaomi; SOFT/GENTLE: свои мягкие импульсы;
+    // CRISP: готовые «щелчки» системы; OFF: без вибрации
+    private enum class HapMode(val label: String) {
+        SYSTEM("Системная"), SOFT("Мягкая"), GENTLE("Нежная"), CRISP("Чёткая"), OFF("Выключена")
+    }
+
+    private var hapMode = HapMode.SOFT
+
     private val vibrator: Vibrator? by lazy {
         try {
             if (Build.VERSION.SDK_INT >= 31) {
@@ -1293,7 +1321,7 @@ class KeyboardService : InputMethodService() {
             null
         }
     }
-    private val effects = HashMap<Hap, VibrationEffect?>()
+    private val effects = HashMap<Int, VibrationEffect?>()
 
     private fun hapFor(style: Style): Hap = when (style) {
         Style.LETTER, Style.PLAIN -> Hap.LETTER
@@ -1301,67 +1329,99 @@ class KeyboardService : InputMethodService() {
         else -> Hap.MODE
     }
 
-    // true, если вибромотор отработал; иначе вызывающий код использует системный отклик
+    // true, если вибрацию обработали (включая «выключено»); false: нужен запасной вариант
     private fun buzz(kind: Hap): Boolean {
+        if (hapMode == HapMode.OFF) return true
         val vib = vibrator ?: return false
         return try {
             if (!vib.hasVibrator()) return false
-            val effect = effects.getOrPut(kind) { makeEffect(kind, vib) } ?: return false
-            vib.vibrate(effect)
+            val key = hapMode.ordinal * 10 + kind.ordinal
+            val effect = effects.getOrPut(key) { makeEffect(hapMode, kind, vib) } ?: return false
+            if (Build.VERSION.SDK_INT >= 33) {
+                // Как системная вибрация при касании: учитывает ползунок силы в настройках
+                vib.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+            } else {
+                vib.vibrate(effect)
+            }
             true
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun makeEffect(kind: Hap, vib: Vibrator): VibrationEffect? {
+    private fun makeEffect(mode: HapMode, kind: Hap, vib: Vibrator): VibrationEffect? {
         val k = HAPTIC_STRENGTH
+        val mul = when (kind) {
+            Hap.LETTER -> 1.0f
+            Hap.SPACE -> 1.2f    // пробел чуть глубже
+            Hap.DELETE -> 0.8f   // стирание тише
+            Hap.RETURN -> 1.35f  // Enter плотнее
+            Hap.MODE -> 1.1f
+            Hap.POP -> 1.5f      // всплывающий выбор («ё», «?» → «!»)
+            Hap.TICK -> 0.6f     // шаг курсора, повтор стирания
+        }
 
-        // 1) Точные «примитивы» линейного мотора (Android 11+): короткий чёткий щелчок
+        // «Чёткая» и «Системная»: готовые эффекты, подобранные производителем под мотор
+        if (mode == HapMode.CRISP || mode == HapMode.SYSTEM) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val id = when (kind) {
+                    Hap.LETTER, Hap.SPACE, Hap.DELETE, Hap.TICK -> VibrationEffect.EFFECT_TICK
+                    Hap.RETURN, Hap.MODE -> VibrationEffect.EFFECT_CLICK
+                    Hap.POP -> VibrationEffect.EFFECT_HEAVY_CLICK
+                }
+                return VibrationEffect.createPredefined(id)
+            }
+        }
+
+        // «Мягкая» и «Нежная»
+        val soft = mode != HapMode.GENTLE
+        // 1) Мягкий низкочастотный «тик» мотора (Android 11+/12+)
         if (Build.VERSION.SDK_INT >= 30) {
-            val tick = VibrationEffect.Composition.PRIMITIVE_TICK
-            val click = VibrationEffect.Composition.PRIMITIVE_CLICK
-            val lowTick = if (Build.VERSION.SDK_INT >= 31)
-                VibrationEffect.Composition.PRIMITIVE_LOW_TICK else tick
-            val (prim, scale) = when (kind) {
-                Hap.LETTER -> Pair(tick, 0.85f)    // буквы: сухой лёгкий «клик»
-                Hap.SPACE -> Pair(lowTick, 0.95f)  // пробел: мягче и глубже
-                Hap.DELETE -> Pair(tick, 0.6f)     // стирание: тише
-                Hap.RETURN -> Pair(click, 0.7f)    // Enter: плотный щелчок
-                Hap.MODE -> Pair(click, 0.45f)     // Shift, 123, смайлы
-                Hap.POP -> Pair(click, 0.85f)      // всплывающий выбор («ё», «?»)
-                Hap.TICK -> Pair(tick, 0.4f)       // шаг курсора, повтор стирания
-            }
+            val prim = if (Build.VERSION.SDK_INT >= 31)
+                VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+            else VibrationEffect.Composition.PRIMITIVE_TICK
             if (vib.areAllPrimitivesSupported(prim)) {
-                return VibrationEffect.startComposition()
-                    .addPrimitive(prim, (scale * k).coerceIn(0.05f, 1f))
-                    .compose()
+                val scale = ((if (soft) 0.6f else 0.35f) * mul * k).coerceIn(0.05f, 1f)
+                return VibrationEffect.startComposition().addPrimitive(prim, scale).compose()
             }
         }
+        // 2) Импульс с плавным нарастанием и спадом (без резкого «удара»)
+        if (vib.hasAmplitudeControl()) {
+            val peak = ((if (soft) 85 else 48) * mul * k).toInt().coerceIn(1, 255)
+            val long = if (kind == Hap.SPACE || kind == Hap.RETURN || kind == Hap.POP) 3L else 0L
+            return VibrationEffect.createWaveform(
+                longArrayOf(3, 4 + long, 4),
+                intArrayOf((peak * 0.45f).toInt().coerceAtLeast(1), peak, (peak * 0.3f).toInt().coerceAtLeast(1)),
+                -1
+            )
+        }
+        return VibrationEffect.createOneShot(10L, VibrationEffect.DEFAULT_AMPLITUDE)
+    }
 
-        // 2) Готовые эффекты системы (Android 10+)
-        if (Build.VERSION.SDK_INT >= 29) {
-            val id = when (kind) {
-                Hap.LETTER, Hap.SPACE, Hap.DELETE, Hap.TICK -> VibrationEffect.EFFECT_TICK
-                Hap.RETURN, Hap.MODE -> VibrationEffect.EFFECT_CLICK
-                Hap.POP -> VibrationEffect.EFFECT_HEAVY_CLICK
+    private fun cycleHaptic() {
+        hapMode = when (hapMode) {
+            HapMode.SOFT -> HapMode.GENTLE
+            HapMode.GENTLE -> HapMode.CRISP
+            HapMode.CRISP -> HapMode.SYSTEM
+            HapMode.SYSTEM -> HapMode.OFF
+            HapMode.OFF -> HapMode.SOFT
+        }
+        effects.clear()
+        try { prefs.edit().putInt("hap", hapMode.ordinal).apply() } catch (_: Exception) { }
+        Toast.makeText(this, "Вибрация: " + hapMode.label, Toast.LENGTH_SHORT).show()
+        build()
+        // короткая «проба» нового режима
+        handler.postDelayed({
+            if (hapMode == HapMode.SYSTEM) {
+                @Suppress("DEPRECATION")
+                root.performHapticFeedback(
+                    HapticFeedbackConstants.KEYBOARD_TAP,
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                )
+            } else {
+                buzz(Hap.LETTER)
             }
-            return VibrationEffect.createPredefined(id)
-        }
-
-        // 3) Короткий импульс с регулировкой силы
-        val ms = when (kind) {
-            Hap.LETTER -> 9L
-            Hap.SPACE -> 12L
-            Hap.DELETE -> 8L
-            Hap.RETURN -> 14L
-            Hap.MODE -> 11L
-            Hap.POP -> 16L
-            Hap.TICK -> 6L
-        }
-        val amp = if (vib.hasAmplitudeControl()) (170 * k).toInt().coerceIn(1, 255)
-        else VibrationEffect.DEFAULT_AMPLITUDE
-        return VibrationEffect.createOneShot(ms, amp)
+        }, 120)
     }
 
     private fun feedback(
@@ -1369,12 +1429,22 @@ class KeyboardService : InputMethodService() {
         fx: Int = AudioManager.FX_KEYPRESS_STANDARD,
         hap: Hap = Hap.LETTER
     ) {
-        if (!buzz(hap)) {
-            @Suppress("DEPRECATION")
-            v.performHapticFeedback(
-                HapticFeedbackConstants.KEYBOARD_TAP,
-                HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-            )
+        when (hapMode) {
+            HapMode.OFF -> { }
+            HapMode.SYSTEM -> {
+                @Suppress("DEPRECATION")
+                v.performHapticFeedback(
+                    HapticFeedbackConstants.KEYBOARD_TAP,
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                )
+            }
+            else -> if (!buzz(hap)) {
+                @Suppress("DEPRECATION")
+                v.performHapticFeedback(
+                    HapticFeedbackConstants.KEYBOARD_TAP,
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                )
+            }
         }
         audio.playSoundEffect(fx)
     }
