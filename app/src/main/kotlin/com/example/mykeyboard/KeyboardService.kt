@@ -8,10 +8,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -33,6 +36,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.Window
 import android.view.WindowInsetsController
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
@@ -49,7 +54,7 @@ import kotlin.math.abs
 
 internal enum class Ic {
     COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE, SMILE, GLOBE,
-    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN, SMILE_FILL, SEARCH
+    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN, SMILE_FILL, SEARCH, GLASS
 }
 
 internal class IconDrawable(private val kind: Ic, tint: Int, private val inner: Int = Color.TRANSPARENT) : Drawable() {
@@ -190,6 +195,19 @@ internal class IconDrawable(private val kind: Ic, tint: Int, private val inner: 
                 c.drawCircle(10.5f, 10.5f, 5.8f, p)
                 c.drawLine(14.8f, 14.8f, 19.5f, 19.5f, p)
             }
+            Ic.GLASS -> {
+                path.reset()
+                path.moveTo(12f, 3.2f)
+                path.cubicTo(15.5f, 7.2f, 18.5f, 10.5f, 18.5f, 14.3f)
+                path.cubicTo(18.5f, 18f, 15.6f, 20.8f, 12f, 20.8f)
+                path.cubicTo(8.4f, 20.8f, 5.5f, 18f, 5.5f, 14.3f)
+                path.cubicTo(5.5f, 10.5f, 8.5f, 7.2f, 12f, 3.2f)
+                path.close()
+                c.drawPath(path, p)
+                path.reset()
+                path.moveTo(9f, 14.6f); path.quadTo(9f, 17.2f, 11.4f, 18.1f)
+                c.drawPath(path, p)
+            }
         }
         c.restore()
     }
@@ -226,6 +244,85 @@ internal class IconButton(context: Context) : Button(context) {
     }
 }
 
+// «Жидкое стекло»: полупрозрачная заливка с градиентом, мягкий блик сверху,
+// светящаяся кромка по диагонали и лёгкая тень у нижнего края внутри клавиши
+internal class GlassDrawable(
+    private val base: Int,
+    private val radius: Float,
+    private val dark: Boolean,
+    private val pressed: Boolean,
+    private val strokeW: Float
+) : Drawable() {
+    private val fillP = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val sheenP = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val shadeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val rect = RectF()
+    private val rimRect = RectF()
+    private val shadeRect = RectF()
+    private val clip = Path()
+
+    private fun scaled(color: Int, f: Float): Int {
+        val a = (Color.alpha(color) * f).toInt().coerceIn(0, 255)
+        return Color.argb(a, Color.red(color), Color.green(color), Color.blue(color))
+    }
+
+    override fun onBoundsChange(b: Rect) {
+        super.onBoundsChange(b)
+        rect.set(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+        val h = rect.height()
+        val half = strokeW / 2f
+        rimRect.set(rect.left + half, rect.top + half, rect.right - half, rect.bottom - half)
+        val sh = strokeW * 1.6f
+        shadeRect.set(rect.left + sh, rect.top + sh, rect.right - sh, rect.bottom - sh)
+
+        val boost = if (pressed) 1.55f else 1f
+        fillP.shader = LinearGradient(
+            0f, rect.top, 0f, rect.bottom,
+            scaled(base, 1.35f * boost), scaled(base, 0.72f * boost), Shader.TileMode.CLAMP
+        )
+        val sheenTop = Color.argb(
+            if (dark) (if (pressed) 96 else 66) else (if (pressed) 200 else 150), 255, 255, 255
+        )
+        sheenP.shader = LinearGradient(
+            0f, rect.top, 0f, rect.top + h * 0.55f, sheenTop, Color.TRANSPARENT, Shader.TileMode.CLAMP
+        )
+        rimP.strokeWidth = strokeW
+        val rimBright = Color.argb(if (dark) 235 else 255, 255, 255, 255)
+        val rimMid = if (dark) Color.argb(26, 255, 255, 255) else Color.argb(40, 100, 110, 130)
+        val rimEnd = Color.argb(if (dark) 150 else 210, 255, 255, 255)
+        rimP.shader = LinearGradient(
+            rect.left, rect.top, rect.right, rect.bottom,
+            intArrayOf(rimBright, rimMid, rimMid, rimEnd), floatArrayOf(0f, 0.38f, 0.62f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        shadeP.strokeWidth = strokeW * 1.6f
+        shadeP.shader = LinearGradient(
+            0f, rect.top, 0f, rect.bottom,
+            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(if (dark) 95 else 48, 0, 0, 0)),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+        )
+        clip.reset()
+        clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
+    }
+
+    override fun draw(c: Canvas) {
+        if (bounds.isEmpty) return
+        c.drawRoundRect(rect, radius, radius, fillP)
+        c.save()
+        c.clipPath(clip)
+        c.drawRect(rect, sheenP)
+        c.restore()
+        c.drawRoundRect(shadeRect, radius - strokeW, radius - strokeW, shadeP)
+        c.drawRoundRect(rimRect, radius - strokeW / 2f, radius - strokeW / 2f, rimP)
+    }
+
+    override fun setAlpha(alpha: Int) { }
+    override fun setColorFilter(colorFilter: ColorFilter?) { }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
 // Пузырь над нажатой клавишей, как на айфоне: широкая «голова» и «ножка» по ширине клавиши
 internal class BalloonDrawable(
     fill: Int,
@@ -233,7 +330,9 @@ internal class BalloonDrawable(
     private val keyRight: Float,
     private val headH: Float,
     private val neck: Float,
-    private val r: Float
+    private val r: Float,
+    private val glass: Boolean = false,
+    private val dark: Boolean = true
 ) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -249,6 +348,34 @@ internal class BalloonDrawable(
         }
         head.op(foot, Path.Op.UNION)
         c.drawPath(head, paint)
+        if (glass) {
+            val sheen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, h * 0.6f,
+                    Color.argb(if (dark) 80 else 160, 255, 255, 255), Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            c.save()
+            c.clipPath(head)
+            c.drawRect(0f, 0f, w, h, sheen)
+            c.restore()
+            val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 3.2f
+                shader = LinearGradient(
+                    0f, 0f, w, h,
+                    intArrayOf(
+                        Color.argb(240, 255, 255, 255),
+                        if (dark) Color.argb(30, 255, 255, 255) else Color.argb(45, 100, 110, 130),
+                        if (dark) Color.argb(30, 255, 255, 255) else Color.argb(45, 100, 110, 130),
+                        Color.argb(170, 255, 255, 255)
+                    ),
+                    floatArrayOf(0f, 0.4f, 0.6f, 1f), Shader.TileMode.CLAMP
+                )
+            }
+            c.drawPath(head, rim)
+        }
     }
 
     override fun setAlpha(alpha: Int) { paint.alpha = alpha }
@@ -280,6 +407,8 @@ class KeyboardService : InputMethodService() {
     private var shiftState = 0 // 0 выкл, 1 одна заглавная, 2 Caps Lock
     private var lastShiftTap = 0L
     private var lastSpaceTime = 0L
+    private var glassMode = true // эффект жидкого стекла (переключается на панели буфера)
+    private val prefs by lazy { getSharedPreferences("keyboard_prefs", MODE_PRIVATE) }
     private var shownLayer: Layer? = null
     private lateinit var root: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
@@ -412,6 +541,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        glassMode = try { prefs.getBoolean("glass", true) } catch (_: Exception) { true }
         try { clipboard.addPrimaryClipChangedListener(clipListener) } catch (_: Exception) { }
     }
 
@@ -464,7 +594,7 @@ class KeyboardService : InputMethodService() {
         val w = window?.window ?: return
         updateTheme()
         w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        if (supportsBlur()) w.setBackgroundBlurRadius(110)
+        if (supportsBlur()) w.setBackgroundBlurRadius(if (glassMode) 140 else 110)
         applyNavBar(w)
     }
 
@@ -528,10 +658,20 @@ class KeyboardService : InputMethodService() {
     // Панель клавиатуры с большими скруглёнными верхними углами, как в iOS
     private fun panelBg(): GradientDrawable {
         val r = dp(24).toFloat()
-        return GradientDrawable().apply {
-            setColor(bgColor)
-            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        val g = if (glassMode) {
+            GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(scaleAlpha(bgColor, 1.3f), scaleAlpha(bgColor, 0.85f))
+            )
+        } else {
+            GradientDrawable().apply { setColor(bgColor) }
         }
+        return g.apply { cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
+    }
+
+    private fun scaleAlpha(color: Int, f: Float): Int {
+        val a = (Color.alpha(color) * f).toInt().coerceIn(0, 255)
+        return Color.argb(a, Color.red(color), Color.green(color), Color.blue(color))
     }
 
     // ---------- раскладки ----------
@@ -585,6 +725,10 @@ class KeyboardService : InputMethodService() {
         addView(iconKey(Ic.HISTORY, 1f, st, BAR_H) {
             layer = if (layer == Layer.CLIP) Layer.NUMBERS else Layer.CLIP
             build()
+        })
+        // Переключатель «жидкого стекла»
+        addView(iconKey(Ic.GLASS, 1f, if (glassMode) Style.ACCENT else Style.SPECIAL, BAR_H) {
+            toggleGlass()
         })
     }
 
@@ -805,11 +949,13 @@ class KeyboardService : InputMethodService() {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
                     feedback(v, AudioManager.FX_KEYPRESS_DELETE)
+                    pressAnim(v)
                     deleteOne()
                     handler.postDelayed(repeatDelete, 400)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
+                    releaseAnim(v)
                     handler.removeCallbacks(repeatDelete)
                 }
             }
@@ -832,6 +978,7 @@ class KeyboardService : InputMethodService() {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
                     feedback(v, AudioManager.FX_KEYPRESS_SPACEBAR)
+                    pressAnim(v)
                     downX = e.x
                     lastX = e.x
                     acc = 0f
@@ -858,10 +1005,12 @@ class KeyboardService : InputMethodService() {
                 }
                 MotionEvent.ACTION_UP -> {
                     v.isPressed = false
+                    releaseAnim(v)
                     if (!swiping) typeSpace()
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
+                    releaseAnim(v)
                 }
             }
             true
@@ -933,14 +1082,14 @@ class KeyboardService : InputMethodService() {
             Style.SPECIAL -> specialColor
             Style.LIGHT -> lightColor
             Style.ENTER -> enterColor
-            Style.ACCENT -> accentColor
+            Style.ACCENT -> if (glassMode) Color.argb(185, 10, 132, 255) else accentColor
             Style.PLAIN -> Color.TRANSPARENT
         }
         val pressed = when (style) {
             Style.LETTER, Style.SPECIAL -> pressedLetter
             Style.MOD -> pressedMod
             Style.LIGHT, Style.ENTER -> pressedLight
-            Style.ACCENT -> pressedAccent
+            Style.ACCENT -> if (glassMode) Color.argb(215, 0, 105, 217) else pressedAccent
             Style.PLAIN -> plainPressed
         }
         val vIn = if (heightDp < 48) 4 else 5
@@ -953,6 +1102,7 @@ class KeyboardService : InputMethodService() {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
                     feedback(v, fx)
+                    pressAnim(v)
                     longPressed = false
                     if (instant) {
                         if ((style == Style.LETTER || style == Style.PLAIN) && label.length == 1) showPreview(v, label)
@@ -971,6 +1121,7 @@ class KeyboardService : InputMethodService() {
                 }
                 MotionEvent.ACTION_UP -> {
                     v.isPressed = false
+                    releaseAnim(v)
                     handler.removeCallbacks(longRunnable)
                     activeLongs.remove(longRunnable)
                     val chosen = if (longPressed) alts.getOrNull(altSel) else null
@@ -986,6 +1137,7 @@ class KeyboardService : InputMethodService() {
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
+                    releaseAnim(v)
                     handler.removeCallbacks(longRunnable)
                     activeLongs.remove(longRunnable)
                     hidePreview(v)
@@ -997,18 +1149,48 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun keyBg(normal: Int, pressed: Int, vIn: Int) = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_pressed), face(pressed, vIn))
+        addState(intArrayOf(android.R.attr.state_pressed), face(pressed, vIn, true))
         addState(intArrayOf(), face(normal, vIn))
     }
 
     // Видимая часть клавиши меньше ячейки: отступы рисуются внутри, а не снаружи.
-    // Плоское «стеклянное» скругление, как в новой клавиатуре iOS.
-    private fun face(color: Int, vIn: Int): InsetDrawable {
-        val g = GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(8).toFloat()
+    // В режиме «жидкого стекла» рисуется стеклянная клавиша, иначе плоская.
+    private fun face(color: Int, vIn: Int, isPressed: Boolean = false): InsetDrawable {
+        val inner: Drawable = if (glassMode && Color.alpha(color) != 0) {
+            GlassDrawable(color, dp(10).toFloat(), night, isPressed, resources.displayMetrics.density * 1.25f)
+        } else {
+            GradientDrawable().apply {
+                setColor(color)
+                cornerRadius = dp(8).toFloat()
+            }
         }
-        return InsetDrawable(g, dp(2), dp(vIn), dp(2), dp(vIn))
+        return InsetDrawable(inner, dp(2), dp(vIn), dp(2), dp(vIn))
+    }
+
+    // «Жидкое» нажатие: клавиша слегка сжимается и пружинит обратно
+    private fun pressAnim(v: View) {
+        if (!glassMode) return
+        v.animate().cancel()
+        v.animate().scaleX(0.93f).scaleY(0.93f).setDuration(60)
+            .setInterpolator(DecelerateInterpolator()).start()
+    }
+
+    private fun releaseAnim(v: View) {
+        if (!glassMode) {
+            v.scaleX = 1f
+            v.scaleY = 1f
+            return
+        }
+        v.animate().cancel()
+        v.animate().scaleX(1f).scaleY(1f).setDuration(240)
+            .setInterpolator(OvershootInterpolator(3.2f)).start()
+    }
+
+    private fun toggleGlass() {
+        glassMode = !glassMode
+        try { prefs.edit().putBoolean("glass", glassMode).apply() } catch (_: Exception) { }
+        applyBlur()
+        build()
     }
 
     private fun row() = LinearLayout(this).apply {
@@ -1050,8 +1232,10 @@ class KeyboardService : InputMethodService() {
                     setPadding(0, dp(9), 0, 0)
                     setTextColor(textColor)
                     background = BalloonDrawable(
-                        previewColor, (keyL - x).toFloat(), (keyR - x).toFloat(),
-                        headH.toFloat(), neck.toFloat(), dp(10).toFloat()
+                        if (glassMode) scaleAlpha(previewColor, 0.88f) else previewColor,
+                        (keyL - x).toFloat(), (keyR - x).toFloat(),
+                        headH.toFloat(), neck.toFloat(), dp(10).toFloat(),
+                        glass = glassMode, dark = night
                     )
                 }
                 pw = PopupWindow(tv, w, h, false).apply {
