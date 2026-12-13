@@ -24,6 +24,9 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -275,6 +278,8 @@ class KeyboardService : InputMethodService() {
         const val BAR_H = 40   // высота верхней панели, dp
         const val EMOJI_H = 46 // высота ячейки смайла, dp
         const val EMOJI_COLS = 8
+        // Сила отклика (0.3 мягко … 1.0 сильно). Меняй это число, чтобы подобрать на вкус
+        const val HAPTIC_STRENGTH = 1.0f
     }
 
     private var layer = Layer.LETTERS
@@ -408,6 +413,7 @@ class KeyboardService : InputMethodService() {
     private val repeatDelete = object : Runnable {
         override fun run() {
             deleteOne()
+            buzz(Hap.TICK)
             handler.postDelayed(this, 50)
         }
     }
@@ -806,7 +812,7 @@ class KeyboardService : InputMethodService() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
-                    feedback(v, AudioManager.FX_KEYPRESS_DELETE)
+                    feedback(v, AudioManager.FX_KEYPRESS_DELETE, Hap.DELETE)
                     pressAnim(v)
                     deleteOne()
                     handler.postDelayed(repeatDelete, 400)
@@ -835,7 +841,7 @@ class KeyboardService : InputMethodService() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
-                    feedback(v, AudioManager.FX_KEYPRESS_SPACEBAR)
+                    feedback(v, AudioManager.FX_KEYPRESS_SPACEBAR, Hap.SPACE)
                     pressAnim(v)
                     downX = e.x
                     lastX = e.x
@@ -850,12 +856,12 @@ class KeyboardService : InputMethodService() {
                             while (acc >= step) {
                                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
                                 acc -= step
-                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                buzz(Hap.TICK)
                             }
                             while (acc <= -step) {
                                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
                                 acc += step
-                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                buzz(Hap.TICK)
                             }
                         }
                         lastX = e.x
@@ -917,7 +923,7 @@ class KeyboardService : InputMethodService() {
             // Если после этой буквы уже напечатана другая (второй палец), текст не трогаем
             if (instant && !lastCharIs(label)) return@Runnable
             longPressed = true
-            feedback(btn)
+            feedback(btn, hap = Hap.POP)
             if (instant) deleteOne() // убираем букву, введённую при касании
             hidePreview(btn)
             showAlts(btn, alts)
@@ -959,7 +965,7 @@ class KeyboardService : InputMethodService() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
-                    feedback(v, fx)
+                    feedback(v, fx, hapFor(style))
                     pressAnim(v)
                     longPressed = false
                     if (instant) {
@@ -1271,12 +1277,105 @@ class KeyboardService : InputMethodService() {
         build()
     }
 
-    private fun feedback(v: View, fx: Int = AudioManager.FX_KEYPRESS_STANDARD) {
-        @Suppress("DEPRECATION")
-        v.performHapticFeedback(
-            HapticFeedbackConstants.KEYBOARD_TAP,
-            HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-        )
+    // ---------- вибрация (настроена под линейный мотор Poco F5) ----------
+
+    private enum class Hap { LETTER, SPACE, DELETE, RETURN, MODE, POP, TICK }
+
+    private val vibrator: Vibrator? by lazy {
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(VIBRATOR_SERVICE) as Vibrator
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+    private val effects = HashMap<Hap, VibrationEffect?>()
+
+    private fun hapFor(style: Style): Hap = when (style) {
+        Style.LETTER, Style.PLAIN -> Hap.LETTER
+        Style.ENTER -> Hap.RETURN
+        else -> Hap.MODE
+    }
+
+    // true, если вибромотор отработал; иначе вызывающий код использует системный отклик
+    private fun buzz(kind: Hap): Boolean {
+        val vib = vibrator ?: return false
+        return try {
+            if (!vib.hasVibrator()) return false
+            val effect = effects.getOrPut(kind) { makeEffect(kind, vib) } ?: return false
+            vib.vibrate(effect)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun makeEffect(kind: Hap, vib: Vibrator): VibrationEffect? {
+        val k = HAPTIC_STRENGTH
+
+        // 1) Точные «примитивы» линейного мотора (Android 11+): короткий чёткий щелчок
+        if (Build.VERSION.SDK_INT >= 30) {
+            val tick = VibrationEffect.Composition.PRIMITIVE_TICK
+            val click = VibrationEffect.Composition.PRIMITIVE_CLICK
+            val lowTick = if (Build.VERSION.SDK_INT >= 31)
+                VibrationEffect.Composition.PRIMITIVE_LOW_TICK else tick
+            val (prim, scale) = when (kind) {
+                Hap.LETTER -> Pair(tick, 0.85f)    // буквы: сухой лёгкий «клик»
+                Hap.SPACE -> Pair(lowTick, 0.95f)  // пробел: мягче и глубже
+                Hap.DELETE -> Pair(tick, 0.6f)     // стирание: тише
+                Hap.RETURN -> Pair(click, 0.7f)    // Enter: плотный щелчок
+                Hap.MODE -> Pair(click, 0.45f)     // Shift, 123, смайлы
+                Hap.POP -> Pair(click, 0.85f)      // всплывающий выбор («ё», «?»)
+                Hap.TICK -> Pair(tick, 0.4f)       // шаг курсора, повтор стирания
+            }
+            if (vib.areAllPrimitivesSupported(prim)) {
+                return VibrationEffect.startComposition()
+                    .addPrimitive(prim, (scale * k).coerceIn(0.05f, 1f))
+                    .compose()
+            }
+        }
+
+        // 2) Готовые эффекты системы (Android 10+)
+        if (Build.VERSION.SDK_INT >= 29) {
+            val id = when (kind) {
+                Hap.LETTER, Hap.SPACE, Hap.DELETE, Hap.TICK -> VibrationEffect.EFFECT_TICK
+                Hap.RETURN, Hap.MODE -> VibrationEffect.EFFECT_CLICK
+                Hap.POP -> VibrationEffect.EFFECT_HEAVY_CLICK
+            }
+            return VibrationEffect.createPredefined(id)
+        }
+
+        // 3) Короткий импульс с регулировкой силы
+        val ms = when (kind) {
+            Hap.LETTER -> 9L
+            Hap.SPACE -> 12L
+            Hap.DELETE -> 8L
+            Hap.RETURN -> 14L
+            Hap.MODE -> 11L
+            Hap.POP -> 16L
+            Hap.TICK -> 6L
+        }
+        val amp = if (vib.hasAmplitudeControl()) (170 * k).toInt().coerceIn(1, 255)
+        else VibrationEffect.DEFAULT_AMPLITUDE
+        return VibrationEffect.createOneShot(ms, amp)
+    }
+
+    private fun feedback(
+        v: View,
+        fx: Int = AudioManager.FX_KEYPRESS_STANDARD,
+        hap: Hap = Hap.LETTER
+    ) {
+        if (!buzz(hap)) {
+            @Suppress("DEPRECATION")
+            v.performHapticFeedback(
+                HapticFeedbackConstants.KEYBOARD_TAP,
+                HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+            )
+        }
         audio.playSoundEffect(fx)
     }
 
