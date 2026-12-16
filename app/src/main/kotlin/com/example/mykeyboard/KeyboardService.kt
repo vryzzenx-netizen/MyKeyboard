@@ -35,6 +35,7 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowInsetsController
 import android.view.animation.DecelerateInterpolator
@@ -42,6 +43,7 @@ import android.view.animation.OvershootInterpolator
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
@@ -284,7 +286,8 @@ class KeyboardService : InputMethodService() {
     private enum class Style { LETTER, MOD, SPECIAL, LIGHT, ENTER, ACCENT, PLAIN }
 
     private companion object {
-        const val KEY_H = 56   // высота ряда клавиш, dp
+        const val KEY_H = 56   // высота ряда клавиш на буквах, dp
+        const val COMPACT_H = 46 // на цифрах/смайлах/буфере: ряды ниже, но общая высота та же
         const val BAR_H = 40   // высота верхней панели, dp
         const val EMOJI_H = 46 // высота ячейки смайла, dp
         const val EMOJI_COLS = 8
@@ -300,6 +303,11 @@ class KeyboardService : InputMethodService() {
     private val prefs by lazy { getSharedPreferences("keyboard_prefs", MODE_PRIVATE) }
     private var shownLayer: Layer? = null
     private lateinit var root: LinearLayout
+    private lateinit var host: FrameLayout          // здесь сменяются страницы раскладок
+    private lateinit var target: LinearLayout       // страница, которая сейчас собирается
+    private var currentPage: View? = null
+    private val pageCache = HashMap<String, LinearLayout>() // готовые страницы: переключение без пересборки
+    private var themeSig = ""
     private val handler = Handler(Looper.getMainLooper())
     private val previews = HashMap<View, PopupWindow>() // у каждой клавиши свой пузырь
     private var altPopup: PopupWindow? = null
@@ -448,8 +456,21 @@ class KeyboardService : InputMethodService() {
         root = LinearLayout(this).apply {
             isMotionEventSplittingEnabled = true
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(dp(2), dp(6), dp(2), dp(2))
         }
+        host = FrameLayout(this).apply {
+            clipChildren = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        root.addView(host)
+        pageCache.clear()
+        currentPage = null
+        themeSig = ""
+        shownLayer = null
         build()
         return root
     }
@@ -464,8 +485,11 @@ class KeyboardService : InputMethodService() {
         editBuf.setLength(0)
         rememberClip(false)
         applyBlur()
-        shownLayer = layer // при показе клавиатуры без плавного проявления
-        if (::root.isInitialized) build()
+        shownLayer = layer // при показе клавиатуры без анимации перехода
+        if (::root.isInitialized) {
+            build()
+            schedulePrewarm()
+        }
     }
 
     override fun onWindowShown() {
@@ -562,20 +586,58 @@ class KeyboardService : InputMethodService() {
 
     private fun build() {
         val firstBuild = shownLayer == null
+        val prevLayer = shownLayer
         val layerChanged = shownLayer != layer
         shownLayer = layer
         activeLongs.forEach { handler.removeCallbacks(it) }
         activeLongs.clear()
         hidePreview()
         updateTheme()
-        root.background = panelBg()
-        root.removeAllViews()
+        val sig = "$night|$bgColor|$keyColor|$textColor|$modColor"
+        if (sig != themeSig) {
+            themeSig = sig
+            pageCache.clear()
+            root.background = panelBg()
+        }
         editView = null
 
+        val key = pageKey()
+        var page = if (key != null) pageCache[key] else null
+        if (page == null) {
+            page = makePage()
+            if (key != null) pageCache[key] = page
+        }
+        showPage(
+            page,
+            animate = layerChanged && !firstBuild,
+            forward = (prevLayer?.ordinal ?: 0) <= layer.ordinal
+        )
+    }
+
+    // Высота ряда: на буквах обычная, на остальных слоях ниже, чтобы окно клавиатуры
+    // не меняло высоту при переключении (иначе приложение «дёргается»)
+    private fun rowH(): Int = if (layer == Layer.LETTERS && !editing) KEY_H else COMPACT_H
+
+    // Страницы без изменяющегося содержимого кэшируются
+    private fun pageKey(): String? {
+        if (editing || layer == Layer.CLIP) return null
+        if (layer == Layer.EMOJI && emojiCat == 0) return null
+        val search = ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION) ==
+            EditorInfo.IME_ACTION_SEARCH
+        return "$layer|$russian|$shiftState|$emojiCat|$search|$hapMode"
+    }
+
+    private fun makePage(): LinearLayout {
+        val p = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isMotionEventSplittingEnabled = true
+        }
+        target = p
+
         // Панель буфера обмена: только на цифрах/символах/в истории
-        if (editing) root.addView(editBar())
+        if (editing) target.addView(editBar())
         else if (layer == Layer.NUMBERS || layer == Layer.SYMBOLS || layer == Layer.CLIP)
-            root.addView(toolbar())
+            target.addView(toolbar())
 
         when (layer) {
             Layer.LETTERS -> buildLetters()
@@ -590,12 +652,87 @@ class KeyboardService : InputMethodService() {
             Layer.CLIP -> buildClip()
             Layer.EMOJI -> buildEmoji()
         }
-        root.addView(bottomRow())
-        if (layerChanged) {
-            if (!firstBuild) {
-                root.alpha = 0.35f
-                root.animate().alpha(1f).setDuration(120).start()
-            }
+        target.addView(bottomRow())
+        return p
+    }
+
+    // Плавная смена страниц: новая проявляется со сдвигом и лёгким увеличением,
+    // старая быстро гаснет. Обе одной высоты, поэтому окно не прыгает.
+    private fun showPage(page: LinearLayout, animate: Boolean, forward: Boolean) {
+        val old = currentPage
+        if (old === page && page.parent === host) return
+        resetKeys(page)
+        page.animate().cancel()
+        page.alpha = 1f
+        page.translationY = 0f
+        page.scaleX = 1f
+        page.scaleY = 1f
+        (page.parent as? ViewGroup)?.removeView(page)
+        val stale = (0 until host.childCount).map { host.getChildAt(it) }.filter { it !== old }
+        stale.forEach {
+            it.animate().cancel()
+            host.removeView(it)
+        }
+        host.addView(
+            page,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        currentPage = page
+        if (old == null || old === page) return
+
+        if (animate) {
+            val d = if (forward) 1 else -1
+            page.alpha = 0f
+            page.translationY = d * dp(10).toFloat()
+            page.scaleX = 0.985f
+            page.scaleY = 0.985f
+            page.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                .setDuration(150).setInterpolator(DecelerateInterpolator(1.8f)).start()
+            old.animate().cancel()
+            old.animate().alpha(0f).translationY(-d * dp(6).toFloat()).setDuration(110)
+                .withEndAction {
+                    if (old !== currentPage && old.parent === host) host.removeView(old)
+                }.start()
+        } else {
+            host.removeView(old)
+        }
+    }
+
+    private fun resetKeys(v: View) {
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) resetKeys(v.getChildAt(i))
+        } else {
+            v.animate().cancel()
+            v.scaleX = 1f
+            v.scaleY = 1f
+            v.isPressed = false
+        }
+    }
+
+    // Заранее собираем соседние страницы в «простое», чтобы переключение было мгновенным
+    private fun schedulePrewarm() {
+        handler.postDelayed({ prewarmPage(Layer.NUMBERS) }, 500)
+        handler.postDelayed({ prewarmPage(Layer.LETTERS) }, 800)
+        handler.postDelayed({ prewarmPage(Layer.LETTERS, 1) }, 1100)
+        handler.postDelayed({ prewarmPage(Layer.EMOJI) }, 1500)
+        handler.postDelayed({ prewarmPage(Layer.SYMBOLS) }, 2000)
+    }
+
+    private fun prewarmPage(l: Layer, shift: Int = shiftState) {
+        if (!::root.isInitialized || editing) return
+        val savedLayer = layer
+        val savedShift = shiftState
+        layer = l
+        shiftState = shift
+        try {
+            val k = pageKey()
+            if (k != null && !pageCache.containsKey(k)) pageCache[k] = makePage()
+        } catch (_: Exception) {
+        } finally {
+            layer = savedLayer
+            shiftState = savedShift
         }
     }
 
@@ -643,9 +780,9 @@ class KeyboardService : InputMethodService() {
 
     private fun buildLetters() {
         val rows = if (russian) ruRows else enRows
-        root.addView(letterRow(rows[0], 0f))
-        root.addView(letterRow(rows[1], (rows[0].length - rows[1].length) / 2f))
-        root.addView(row().apply {
+        target.addView(letterRow(rows[0], 0f))
+        target.addView(letterRow(rows[1], (rows[0].length - rows[1].length) / 2f))
+        target.addView(row().apply {
             val kind = when (shiftState) { 0 -> Ic.SHIFT; 1 -> Ic.SHIFT_ON; else -> Ic.CAPS }
             val st = if (shiftState == 0) Style.MOD else Style.LIGHT
             val side = if (russian) 1.15f else 1.5f
@@ -656,9 +793,9 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun buildPunct(rows: List<String>, toggleLabel: String, toggleTo: Layer) {
-        root.addView(row().apply { rows[0].forEach { addView(symbolKey(it, 1f)) } })
-        root.addView(row().apply { rows[1].forEach { addView(symbolKey(it, 1f)) } })
-        root.addView(row().apply {
+        target.addView(row().apply { rows[0].forEach { addView(symbolKey(it, 1f)) } })
+        target.addView(row().apply { rows[1].forEach { addView(symbolKey(it, 1f)) } })
+        target.addView(row().apply {
             addView(key(toggleLabel, 1.5f, Style.MOD, 16f) { layer = toggleTo; build() })
             rows[2].forEach { addView(symbolKey(it, 1.4f)) }
             addView(backspace(1.5f))
@@ -681,7 +818,7 @@ class KeyboardService : InputMethodService() {
             clipHistory.forEachIndexed { i, t -> list.addView(clipRow(i, t)) }
         }
         scroll.addView(list)
-        root.addView(scroll)
+        target.addView(scroll)
     }
 
     private fun clipRow(index: Int, text: String) = row().apply {
@@ -701,7 +838,7 @@ class KeyboardService : InputMethodService() {
 
     // Панель смайлов: вкладки категорий + прокручиваемая сетка
     private fun buildEmoji() {
-        root.addView(row().apply {
+        target.addView(row().apply {
             emojiCats.forEachIndexed { i, cat ->
                 val st = if (i == emojiCat) Style.LETTER else Style.SPECIAL
                 addView(key(cat.icon, 1f, st, 17f, false, BAR_H) { emojiCat = i; build() })
@@ -730,7 +867,7 @@ class KeyboardService : InputMethodService() {
             }
         }
         scroll.addView(list)
-        root.addView(scroll)
+        target.addView(scroll)
     }
 
     // Смайл вставляется при отпускании, чтобы прокрутка списка не вводила лишнее
@@ -752,7 +889,7 @@ class KeyboardService : InputMethodService() {
 
     private fun makeScroll() = ScrollView(this).apply {
         layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(KEY_H * 3)
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(rowH() * 3)
         )
         isVerticalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_NEVER
@@ -907,7 +1044,7 @@ class KeyboardService : InputMethodService() {
         kind: Ic,
         weight: Float,
         style: Style,
-        heightDp: Int = KEY_H,
+        heightDp: Int = rowH(),
         fx: Int = AudioManager.FX_KEYPRESS_STANDARD,
         onClick: () -> Unit
     ): IconButton {
@@ -920,7 +1057,7 @@ class KeyboardService : InputMethodService() {
     private fun returnKey(weight: Float): IconButton {
         val action = (currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
         val kind = if (action == EditorInfo.IME_ACTION_SEARCH) Ic.SEARCH else Ic.RETURN
-        return iconKey(kind, weight, Style.ENTER, KEY_H, AudioManager.FX_KEYPRESS_RETURN) { enter() }
+        return iconKey(kind, weight, Style.ENTER, rowH(), AudioManager.FX_KEYPRESS_RETURN) { enter() }
     }
 
     // instant = true: символ вводится в момент касания (быстро и без промахов).
@@ -932,7 +1069,7 @@ class KeyboardService : InputMethodService() {
         style: Style,
         size: Float = 22f,
         instant: Boolean = false,
-        heightDp: Int = KEY_H,
+        heightDp: Int = rowH(),
         alts: List<String> = emptyList(),
         fx: Int = AudioManager.FX_KEYPRESS_STANDARD,
         onClick: () -> Unit
@@ -1067,7 +1204,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun spacer(weight: Float, forwardTo: View) = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(0, dp(KEY_H), weight)
+        layoutParams = LinearLayout.LayoutParams(0, dp(rowH()), weight)
         setOnTouchListener { _, e -> forwardTo.dispatchTouchEvent(e); true }
     }
 
@@ -1075,7 +1212,7 @@ class KeyboardService : InputMethodService() {
 
     private fun showPreview(v: View, label: String) {
         try {
-            val vIn = dp(5)
+            val vIn = if (v.height < dp(48)) dp(4) else dp(5)
             val sideIn = dp(2)
             val keyH = v.height - vIn * 2
             val headH = dp(54)
