@@ -251,6 +251,28 @@ internal class IconButton(context: Context) : Button(context) {
     private var iconSx = 1f
     private var iconSy = 1f
     private var bounceAnim: ValueAnimator? = null
+    private var iconRot = 0f
+    private var spinAnim: ValueAnimator? = null
+
+    // Вращение значка (глобус при смене языка)
+    fun playSpin() {
+        spinAnim?.cancel()
+        val a = ValueAnimator.ofFloat(0f, 360f)
+        a.duration = 440L
+        a.interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+        a.addUpdateListener {
+            iconRot = it.animatedValue as Float
+            invalidate()
+        }
+        a.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                iconRot = 0f
+                invalidate()
+            }
+        })
+        spinAnim = a
+        a.start()
+    }
 
     // strengthDp > 0: значок подпрыгивает вверх и затухающими «пружинками» садится на место;
     // strengthDp < 0: мягко «проседает» вниз и возвращается
@@ -282,6 +304,8 @@ internal class IconButton(context: Context) : Button(context) {
     }
 
     fun stopBounce() {
+        spinAnim?.cancel()
+        iconRot = 0f
         bounceAnim?.cancel()
         iconTy = 0f
         iconSx = 1f
@@ -304,6 +328,7 @@ internal class IconButton(context: Context) : Button(context) {
         canvas.save()
         canvas.translate(0f, iconTy)
         canvas.scale(iconSx, iconSy, l + s / 2f, t + s / 2f)
+        canvas.rotate(iconRot, l + s / 2f, t + s / 2f)
         d.setBounds(l, t, l + s, t + s)
         d.draw(canvas)
         canvas.restore()
@@ -597,6 +622,10 @@ class KeyboardService : InputMethodService() {
     private var lastSpaceTime = 0L
     private var glassMode = true          // Liquid Glass (переключается на панели буфера)
     private var pendingBounce = 0         // 1: Shift, 2: Caps Lock, 3: сброс Shift
+    private var pendingLangDir = 0        // направление анимации смены языка (+1 / -1)
+    private var pendingGlobeSpin = false
+    private val prewarmQueue = ArrayDeque<() -> Unit>()
+    private var prewarmRunning = false
     private var sensorOn = false
     private val sensorManager by lazy { getSystemService(SENSOR_SERVICE) as SensorManager }
     private val prefs by lazy { getSharedPreferences("keyboard_prefs", MODE_PRIVATE) }
@@ -916,10 +945,13 @@ class KeyboardService : InputMethodService() {
             page = makePage()
             if (key != null) pageCache[key] = page
         }
+        val langDir = pendingLangDir
+        pendingLangDir = 0
         showPage(
             page,
-            animate = layerChanged && !firstBuild,
-            forward = (prevLayer?.ordinal ?: 0) <= layer.ordinal
+            animate = (layerChanged && !firstBuild) || langDir != 0,
+            forward = (prevLayer?.ordinal ?: 0) <= layer.ordinal,
+            hDir = langDir
         )
         playPendingBounce()
     }
@@ -968,12 +1000,13 @@ class KeyboardService : InputMethodService() {
 
     // Плавная смена страниц: новая проявляется со сдвигом и лёгким увеличением,
     // старая быстро гаснет. Обе одной высоты, поэтому окно не прыгает.
-    private fun showPage(page: LinearLayout, animate: Boolean, forward: Boolean) {
+    private fun showPage(page: LinearLayout, animate: Boolean, forward: Boolean, hDir: Int = 0) {
         val old = currentPage
         if (old === page && page.parent === host) return
         resetKeys(page)
         page.animate().cancel()
         page.alpha = 1f
+        page.translationX = 0f
         page.translationY = 0f
         page.scaleX = 1f
         page.scaleY = 1f
@@ -992,7 +1025,20 @@ class KeyboardService : InputMethodService() {
         currentPage = page
         if (old == null || old === page) return
 
-        if (animate) {
+        if (animate && hDir != 0) {
+            // смена языка: новая раскладка выезжает сбоку, старая уезжает в другую сторону
+            page.alpha = 0f
+            page.translationX = hDir * dp(42).toFloat()
+            page.scaleX = 0.985f
+            page.scaleY = 0.985f
+            page.animate().alpha(1f).translationX(0f).scaleX(1f).scaleY(1f)
+                .setDuration(180).setInterpolator(DecelerateInterpolator(1.8f)).start()
+            old.animate().cancel()
+            old.animate().alpha(0f).translationX(-hDir * dp(30).toFloat()).setDuration(130)
+                .withEndAction {
+                    if (old !== currentPage && old.parent === host) host.removeView(old)
+                }.start()
+        } else if (animate) {
             val d = if (forward) 1 else -1
             page.alpha = 0f
             page.translationY = d * dp(10).toFloat()
@@ -1024,26 +1070,55 @@ class KeyboardService : InputMethodService() {
 
     // Заранее собираем соседние страницы в «простое», чтобы переключение было мгновенным
     private fun schedulePrewarm() {
-        handler.postDelayed({ prewarmPage(Layer.NUMBERS) }, 500)
-        handler.postDelayed({ prewarmPage(Layer.LETTERS) }, 800)
-        handler.postDelayed({ prewarmPage(Layer.LETTERS, 1) }, 1100)
-        handler.postDelayed({ prewarmPage(Layer.EMOJI) }, 1500)
-        handler.postDelayed({ prewarmPage(Layer.SYMBOLS) }, 2000)
+        prewarmQueue.clear()
+        prewarmQueue.add { prewarmPage(Layer.NUMBERS) }
+        prewarmQueue.add { prewarmPage(Layer.EMOJI) }
+        prewarmQueue.add { prewarmPage(Layer.LETTERS, ru = !russian) }
+        prewarmQueue.add { prewarmPage(Layer.LETTERS, shift = 1) }
+        prewarmQueue.add { prewarmPage(Layer.SYMBOLS) }
+        prewarmQueue.add { prewarmPage(Layer.NUMBERS, ru = !russian) }
+        prewarmQueue.add { prewarmPage(Layer.LETTERS, shift = 1, ru = !russian) }
+        if (!prewarmRunning) {
+            prewarmRunning = true
+            // По одному шагу, когда главный поток свободен
+            Looper.myQueue().addIdleHandler {
+                val step = prewarmQueue.removeFirstOrNull()
+                if (step == null) {
+                    prewarmRunning = false
+                    false
+                } else {
+                    try { step() } catch (_: Exception) { }
+                    true
+                }
+            }
+        }
     }
 
-    private fun prewarmPage(l: Layer, shift: Int = shiftState) {
+    private fun prewarmPage(l: Layer, shift: Int = shiftState, ru: Boolean = russian) {
         if (!::root.isInitialized || editing) return
         val savedLayer = layer
         val savedShift = shiftState
+        val savedRu = russian
         layer = l
         shiftState = shift
+        russian = ru
         try {
             val k = pageKey()
-            if (k != null && !pageCache.containsKey(k)) pageCache[k] = makePage()
+            if (k != null && !pageCache.containsKey(k)) {
+                val page = makePage()
+                // Заранее раскладываем тексты и эмодзи: при первом показе это уже сделано
+                val w = resources.displayMetrics.widthPixels - dp(4)
+                page.measure(
+                    View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                )
+                pageCache[k] = page
+            }
         } catch (_: Exception) {
         } finally {
             layer = savedLayer
             shiftState = savedShift
+            russian = savedRu
         }
     }
 
@@ -1189,13 +1264,10 @@ class KeyboardService : InputMethodService() {
 
     // Смайл вставляется при отпускании, чтобы прокрутка списка не вводила лишнее
     private fun emojiCell(e: String): IconButton {
-        val b = key(e, 1f, Style.LETTER, 26f, false, EMOJI_H) {
+        return key(e, 1f, Style.PLAIN, 26f, false, EMOJI_H) {
             type(e)
             addRecentEmoji(e)
         }
-        b.background = keyBg(Color.TRANSPARENT, pressedLetter, 3)
-        b.setPadding(0, 0, 0, 0)
-        return b
     }
 
     private fun addRecentEmoji(e: String) {
@@ -1225,7 +1297,15 @@ class KeyboardService : InputMethodService() {
                 val smile = iconKey(Ic.SMILE_FILL, 1f, Style.MOD) { layer = Layer.EMOJI; build() }
                 smile.iconDp = 24
                 addView(smile)
-                addView(iconKey(Ic.GLOBE, 1f, Style.MOD) { russian = !russian; shiftState = 0; build() })
+                val globe = iconKey(Ic.GLOBE, 1f, Style.MOD) {
+                    pendingLangDir = if (russian) 1 else -1
+                    pendingGlobeSpin = true
+                    russian = !russian
+                    shiftState = 0
+                    build()
+                }
+                globe.tag = "globe"
+                addView(globe)
                 addView(key(",", 0.9f, Style.LETTER, 26f, true) { type(",") })
                 addView(spaceKey(3.9f))
                 // Точка; удержание открывает «?» и «!»
@@ -1596,6 +1676,10 @@ class KeyboardService : InputMethodService() {
 
     // Анимация стрелки Shift: подпрыгивает при включении, сильнее при Caps Lock
     private fun playPendingBounce() {
+        if (pendingGlobeSpin) {
+            pendingGlobeSpin = false
+            (currentPage?.findViewWithTag<View>("globe") as? IconButton)?.playSpin()
+        }
         val k = pendingBounce
         if (k == 0) return
         pendingBounce = 0
