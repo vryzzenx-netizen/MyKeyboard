@@ -1,5 +1,8 @@
 package com.example.mykeyboard
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -12,6 +15,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.RuntimeShader
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -19,6 +23,10 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
 import android.os.Build
@@ -57,7 +65,7 @@ import kotlin.math.abs
 
 internal enum class Ic {
     COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE, SMILE, GLOBE,
-    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN, SMILE_FILL, SEARCH, VIBRO
+    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN, SMILE_FILL, SEARCH, VIBRO, GLASS
 }
 
 internal class IconDrawable(private val kind: Ic, tint: Int, private val inner: Int = Color.TRANSPARENT) : Drawable() {
@@ -198,6 +206,19 @@ internal class IconDrawable(private val kind: Ic, tint: Int, private val inner: 
                 c.drawCircle(10.5f, 10.5f, 5.8f, p)
                 c.drawLine(14.8f, 14.8f, 19.5f, 19.5f, p)
             }
+            Ic.GLASS -> {
+                path.reset()
+                path.moveTo(12f, 3.2f)
+                path.cubicTo(15.5f, 7.2f, 18.5f, 10.5f, 18.5f, 14.3f)
+                path.cubicTo(18.5f, 18f, 15.6f, 20.8f, 12f, 20.8f)
+                path.cubicTo(8.4f, 20.8f, 5.5f, 18f, 5.5f, 14.3f)
+                path.cubicTo(5.5f, 10.5f, 8.5f, 7.2f, 12f, 3.2f)
+                path.close()
+                c.drawPath(path, p)
+                path.reset()
+                path.moveTo(9f, 14.6f); path.quadTo(9f, 17.2f, 11.4f, 18.1f)
+                c.drawPath(path, p)
+            }
             Ic.VIBRO -> {
                 c.drawRoundRect(RectF(8.2f, 4f, 15.8f, 20f), 2.2f, 2.2f, p)
                 path.reset()
@@ -225,6 +246,48 @@ internal class IconButton(context: Context) : Button(context) {
     var cornerHintColor: Int = Color.GRAY
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.RIGHT }
 
+    // Анимация значка: подпрыгивание (Shift / Caps Lock)
+    private var iconTy = 0f
+    private var iconSx = 1f
+    private var iconSy = 1f
+    private var bounceAnim: ValueAnimator? = null
+
+    // strengthDp > 0: значок подпрыгивает вверх и затухающими «пружинками» садится на место;
+    // strengthDp < 0: мягко «проседает» вниз и возвращается
+    fun playBounce(strengthDp: Float) {
+        bounceAnim?.cancel()
+        val density = resources.displayMetrics.density
+        val a = ValueAnimator.ofFloat(0f, 1f)
+        a.duration = 480L
+        a.addUpdateListener {
+            val t = it.animatedValue as Float
+            val env = Math.exp((-4.4f * t).toDouble()).toFloat()
+            val w = Math.sin(2.0 * Math.PI * 1.6 * t).toFloat()
+            iconTy = -strengthDp * density * env * w
+            val stretch = 0.14f * env * w * (if (strengthDp >= 0f) 1f else -0.6f)
+            iconSy = 1f + stretch
+            iconSx = 1f - stretch * 0.7f
+            invalidate()
+        }
+        a.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                iconTy = 0f
+                iconSx = 1f
+                iconSy = 1f
+                invalidate()
+            }
+        })
+        bounceAnim = a
+        a.start()
+    }
+
+    fun stopBounce() {
+        bounceAnim?.cancel()
+        iconTy = 0f
+        iconSx = 1f
+        iconSy = 1f
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val density = resources.displayMetrics.density
@@ -238,8 +301,12 @@ internal class IconButton(context: Context) : Button(context) {
         val s = (iconDp * density).toInt()
         val l = (width - s) / 2
         val t = (height - s) / 2
+        canvas.save()
+        canvas.translate(0f, iconTy)
+        canvas.scale(iconSx, iconSy, l + s / 2f, t + s / 2f)
         d.setBounds(l, t, l + s, t + s)
         d.draw(canvas)
+        canvas.restore()
     }
 }
 
@@ -274,6 +341,234 @@ internal class BalloonDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
+// Направление света для стекла (меняется по наклону телефона)
+internal object GlassLight {
+    @Volatile
+    var angle: Float = -2.356f // -135°: свет сверху слева
+}
+
+internal object GlassShaderHolder {
+    // Один общий шейдер на все клавиши: компилируется один раз
+    val shader: RuntimeShader? by lazy {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) RuntimeShader(GLASS_AGSL) else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
+
+// Клавиша «жидкое стекло»: рисуется шейдером, нажатие плавно «надувает» стекло
+internal class LiquidGlassDrawable(
+    private val tint: Int,
+    private val radiusPx: Float,
+    private val bezelPx: Float,
+    private val thickPx: Float,
+    private val dark: Boolean,
+    private val fixedPress: Float = -1f
+) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+    private var press = 0f
+    private var targetPress = 0f
+    private var anim: ValueAnimator? = null
+
+    override fun isStateful(): Boolean = fixedPress < 0f
+
+    override fun onStateChange(state: IntArray): Boolean {
+        if (fixedPress >= 0f) return false
+        val target = if (state.contains(android.R.attr.state_pressed)) 1f else 0f
+        if (target == targetPress) return false
+        targetPress = target
+        anim?.cancel()
+        val a = ValueAnimator.ofFloat(press, target)
+        a.duration = if (target > press) 70L else 280L
+        a.interpolator = android.view.animation.DecelerateInterpolator()
+        a.addUpdateListener {
+            press = it.animatedValue as Float
+            invalidateSelf()
+        }
+        anim = a
+        a.start()
+        return true
+    }
+
+    override fun draw(c: Canvas) {
+        val sh = GlassShaderHolder.shader ?: return
+        val b = bounds
+        if (b.isEmpty) return
+        val w = b.width().toFloat()
+        val h = b.height().toFloat()
+        val m = minOf(w, h)
+        val r = minOf(radiusPx, m / 2f)
+        try {
+            sh.setFloatUniform("uCenter", b.exactCenterX(), b.exactCenterY())
+            sh.setFloatUniform("uSize", w, h)
+            sh.setFloatUniform("uRadius", r)
+            sh.setFloatUniform("uBezel", minOf(bezelPx, 0.34f * m))
+            sh.setFloatUniform("uThick", thickPx)
+            sh.setFloatUniform("uLight", GlassLight.angle)
+            sh.setFloatUniform("uPress", if (fixedPress >= 0f) fixedPress else press)
+            sh.setFloatUniform("uDark", if (dark) 1f else 0f)
+            sh.setFloatUniform(
+                "uTint",
+                Color.red(tint) / 255f, Color.green(tint) / 255f,
+                Color.blue(tint) / 255f, Color.alpha(tint) / 255f
+            )
+            sh.setFloatUniform("uSpec", if (dark) 1f else 0.8f)
+            sh.setFloatUniform("uDisp", 0.06f)
+            sh.setFloatUniform("uEnv", 1f)
+            paint.shader = sh
+            rect.set(b)
+            c.drawRoundRect(rect, r, r, paint)
+        } catch (_: Throwable) {
+            paint.shader = null
+            paint.color = tint
+            rect.set(b)
+            c.drawRoundRect(rect, r, r, paint)
+        }
+    }
+
+    override fun setAlpha(alpha: Int) { }
+    override fun setColorFilter(colorFilter: ColorFilter?) { }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+internal const val GLASS_AGSL = """// Liquid Glass (AGSL, Android 13+).
+// 1. The key rim is a convex "pillow": h(x) = (1 - (1 - x)^4)^(1/4).
+// 2. The normal comes from the distance-field gradient and the profile slope.
+// 3. A vertical ray refracts there by Snell's law (n = 1.5) and shifts inward.
+// 4. R, G and B refract slightly differently (dispersion).
+// 5. Specular rim light from direction uLight, Fresnel at the very edge, and a
+//    weak internal reflection on the opposite side.
+// The app behind the keyboard is not readable by an IME, so the lens refracts a
+// soft studio-light environment; the real backdrop blur is done by the window.
+uniform float2 uCenter;
+uniform float2 uSize;
+uniform float uRadius;
+uniform float uBezel;
+uniform float uThick;
+uniform float uLight;
+uniform float uPress;
+uniform float uDark;
+uniform float4 uTint;
+uniform float uSpec;
+uniform float uDisp;
+uniform float uEnv;
+
+float sdRoundRect(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + float2(r, r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, float2(0.0, 0.0))) - r;
+}
+
+float shapeDist(float2 p) {
+    return sdRoundRect(p, 0.5 * uSize, uRadius);
+}
+
+float profileH(float x) {
+    float t = 1.0 - x;
+    float t2 = t * t;
+    return pow(max(1.0 - t2 * t2, 0.0001), 0.25);
+}
+
+float profileD(float x) {
+    float t = 1.0 - x;
+    float t2 = t * t;
+    float base = max(1.0 - t2 * t2, 0.0001);
+    return pow(base, -0.75) * t2 * t;
+}
+
+float3 envLight(float2 q) {
+    float2 u = q / uSize.y;
+    float top = smoothstep(-0.65, 0.65, -u.y);
+    float bandArg = (u.y + 0.18) * 3.2;
+    float band = exp(-bandArg * bandArg);
+    float side = 0.5 + 0.5 * sin(u.x * 2.6 + 0.8);
+    float lum = 0.30 + 0.55 * top + 0.35 * band + 0.10 * side;
+    float3 c = float3(lum, lum, lum);
+    c += float3(0.05, 0.02, -0.04) * (side - 0.5);
+    return c;
+}
+
+float4 overLayer(float4 top, float4 bottom) {
+    return top + bottom * (1.0 - top.a);
+}
+
+half4 main(float2 fc) {
+    float2 p = fc - uCenter;
+    float d = shapeDist(p);
+    float cover = clamp(0.5 - d, 0.0, 1.0);
+    if (cover <= 0.0) {
+        return half4(0.0, 0.0, 0.0, 0.0);
+    }
+
+    float depth = max(-d, 0.0);
+    float2 g = float2(
+        shapeDist(p + float2(1.0, 0.0)) - shapeDist(p - float2(1.0, 0.0)),
+        shapeDist(p + float2(0.0, 1.0)) - shapeDist(p - float2(0.0, 1.0)));
+    float gLen = length(g);
+    float2 n = float2(0.0, -1.0);
+    if (gLen > 0.0001) {
+        n = g / gLen;
+    }
+
+    float bezel = max(uBezel * (1.0 + 0.35 * uPress), 1.0);
+    float thick = uThick * (1.0 + 0.55 * uPress);
+    float x = clamp(depth / bezel, 0.0, 1.0);
+    float xs = max(x, 0.02);
+
+    // surface and refraction (Snell's law)
+    float slope = min(profileD(xs), 7.0) * (thick / bezel);
+    float sinT1 = slope / sqrt(1.0 + slope * slope);
+    float sinT2 = sinT1 / 1.5;
+    float cosT2 = sqrt(max(1.0 - sinT2 * sinT2, 0.0));
+    float tanT2 = sinT2 / max(cosT2, 0.0001);
+    float tanDiff = (slope - tanT2) / (1.0 + slope * tanT2);
+    float shift = clamp(profileH(x) * thick * tanDiff, 0.0, bezel * 1.3);
+
+    float3 base = envLight(p);
+    float3 refr = float3(0.0, 0.0, 0.0);
+    refr.r = envLight(p - n * shift * (1.0 - uDisp)).r;
+    refr.g = envLight(p - n * shift).g;
+    refr.b = envLight(p - n * shift * (1.0 + uDisp)).b;
+    float3 delta = (refr - base) * uEnv;
+
+    // glass body: light frost, denser toward the rim
+    float a1 = clamp(uTint.a * (1.0 + 0.9 * (1.0 - x) * (1.0 - x)) * (1.0 + 0.35 * uPress), 0.0, 1.0);
+    float4 outc = float4(uTint.rgb * a1, a1);
+
+    // light and shadow from refraction
+    float lum = dot(delta, float3(0.299, 0.587, 0.114));
+    float3 addC = max(delta, float3(0.0, 0.0, 0.0)) * 0.5;
+    float aLight = max(addC.r, max(addC.g, addC.b));
+    float aDark = clamp(max(-lum, 0.0) * 0.55, 0.0, 0.5);
+    outc = overLayer(float4(0.0, 0.0, 0.0, aDark), outc);
+    outc = overLayer(float4(addC, aLight), outc);
+
+    // rim highlights from direction uLight
+    float2 L = float2(cos(uLight), sin(uLight));
+    float facing = dot(n, L);
+    float rimLine = clamp(1.0 - depth / (1.6 + 0.5 * uPress), 0.0, 1.0);
+    float rimGlow = exp(-depth / (0.40 * bezel));
+    float fres = pow(1.0 - 1.0 / sqrt(1.0 + slope * slope), 2.0);
+    float prim = pow(max(facing, 0.0), 1.6);
+    float opp = pow(max(-facing, 0.0), 2.5) * 0.35;
+    float spec = uSpec * (1.0 + 0.6 * uPress)
+        * ((0.85 * rimLine + 0.45 * rimGlow) * (prim + opp) * (0.55 + 0.45 * fres));
+    spec = clamp(spec, 0.0, 1.0);
+
+    // inner shade on the side away from the light
+    float ring = smoothstep(0.0, 0.5, x) * (1.0 - smoothstep(0.5, 1.0, x));
+    float shade = clamp(ring * max(-facing, 0.0) * (0.20 + 0.12 * uDark), 0.0, 0.45);
+    outc = overLayer(float4(0.0, 0.0, 0.0, shade), outc);
+    outc = overLayer(float4(spec, spec, spec, spec), outc);
+
+    outc = outc * cover;
+    return half4(outc);
+}
+"""
+
 internal class EmojiCat(val icon: String, val items: List<String>)
 
 // ============================================================
@@ -300,6 +595,10 @@ class KeyboardService : InputMethodService() {
     private var shiftState = 0 // 0 выкл, 1 одна заглавная, 2 Caps Lock
     private var lastShiftTap = 0L
     private var lastSpaceTime = 0L
+    private var glassMode = true          // Liquid Glass (переключается на панели буфера)
+    private var pendingBounce = 0         // 1: Shift, 2: Caps Lock, 3: сброс Shift
+    private var sensorOn = false
+    private val sensorManager by lazy { getSystemService(SENSOR_SERVICE) as SensorManager }
     private val prefs by lazy { getSharedPreferences("keyboard_prefs", MODE_PRIVATE) }
     private var shownLayer: Layer? = null
     private lateinit var root: LinearLayout
@@ -439,6 +738,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        glassMode = try { prefs.getBoolean("glass", true) } catch (_: Exception) { true }
         hapMode = try {
             HapMode.values().getOrElse(prefs.getInt("hap", HapMode.SOFT.ordinal)) { HapMode.SOFT }
         } catch (_: Exception) {
@@ -448,6 +748,7 @@ class KeyboardService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        stopTilt()
         try { clipboard.removePrimaryClipChangedListener(clipListener) } catch (_: Exception) { }
         super.onDestroy()
     }
@@ -485,6 +786,7 @@ class KeyboardService : InputMethodService() {
         editBuf.setLength(0)
         rememberClip(false)
         applyBlur()
+        startTilt()
         shownLayer = layer // при показе клавиатуры без анимации перехода
         if (::root.isInitialized) {
             build()
@@ -495,10 +797,17 @@ class KeyboardService : InputMethodService() {
     override fun onWindowShown() {
         super.onWindowShown()
         applyBlur()
+        startTilt()
+    }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        stopTilt()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        stopTilt()
         hidePreview()
         handler.removeCallbacksAndMessages(null)
     }
@@ -512,7 +821,7 @@ class KeyboardService : InputMethodService() {
         val w = window?.window ?: return
         updateTheme()
         w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        if (supportsBlur()) w.setBackgroundBlurRadius(110)
+        if (supportsBlur()) w.setBackgroundBlurRadius(if (glassActive()) 140 else 110)
         applyNavBar(w)
     }
 
@@ -541,7 +850,7 @@ class KeyboardService : InputMethodService() {
         val blur = supportsBlur()
         val white = Color.WHITE
         if (night) {
-            bgColor = if (blur) Color.argb(110, 18, 18, 20) else Color.parseColor("#1C1C1E")
+            bgColor = if (blur) Color.argb(if (glassActive()) 80 else 110, 18, 18, 20) else Color.parseColor("#1C1C1E")
             keyColor = if (blur) Color.argb(50, 255, 255, 255) else Color.parseColor("#3A3A3C")
             modColor = keyColor
             specialColor = if (blur) Color.argb(32, 255, 255, 255) else Color.parseColor("#2C2C2E")
@@ -556,7 +865,7 @@ class KeyboardService : InputMethodService() {
             textColor = white
             previewColor = Color.parseColor("#6E6E72")
         } else {
-            bgColor = if (blur) Color.argb(120, 236, 238, 242) else Color.parseColor("#D2D5DB")
+            bgColor = if (blur) Color.argb(if (glassActive()) 92 else 120, 236, 238, 242) else Color.parseColor("#D2D5DB")
             keyColor = if (blur) Color.argb(220, 255, 255, 255) else white
             modColor = if (blur) Color.argb(115, 150, 156, 170) else Color.parseColor("#AEB3BE")
             specialColor = if (blur) Color.argb(150, 255, 255, 255) else Color.parseColor("#F1F2F5")
@@ -612,6 +921,7 @@ class KeyboardService : InputMethodService() {
             animate = layerChanged && !firstBuild,
             forward = (prevLayer?.ordinal ?: 0) <= layer.ordinal
         )
+        playPendingBounce()
     }
 
     // Высота ряда: на буквах обычная, на остальных слоях ниже, чтобы окно клавиатуры
@@ -624,7 +934,7 @@ class KeyboardService : InputMethodService() {
         if (layer == Layer.EMOJI && emojiCat == 0) return null
         val search = ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION) ==
             EditorInfo.IME_ACTION_SEARCH
-        return "$layer|$russian|$shiftState|$emojiCat|$search|$hapMode"
+        return "$layer|$russian|$shiftState|$emojiCat|$search|$hapMode|${glassActive()}"
     }
 
     private fun makePage(): LinearLayout {
@@ -708,6 +1018,7 @@ class KeyboardService : InputMethodService() {
             v.scaleX = 1f
             v.scaleY = 1f
             v.isPressed = false
+            if (v is IconButton) v.stopBounce()
         }
     }
 
@@ -751,6 +1062,10 @@ class KeyboardService : InputMethodService() {
         addView(iconKey(Ic.VIBRO, 1f, if (hapMode == HapMode.OFF) Style.SPECIAL else Style.LIGHT, BAR_H) {
             cycleHaptic()
         })
+        // Переключатель Liquid Glass
+        addView(iconKey(Ic.GLASS, 1f, if (glassActive()) Style.ACCENT else Style.SPECIAL, BAR_H) {
+            toggleGlass()
+        })
     }
 
     // Панель редактирования записи буфера
@@ -786,7 +1101,9 @@ class KeyboardService : InputMethodService() {
             val kind = when (shiftState) { 0 -> Ic.SHIFT; 1 -> Ic.SHIFT_ON; else -> Ic.CAPS }
             val st = if (shiftState == 0) Style.MOD else Style.LIGHT
             val side = if (russian) 1.15f else 1.5f
-            addView(iconKey(kind, side, st) { onShift() })
+            val shiftBtn = iconKey(kind, side, st) { onShift() }
+            shiftBtn.tag = "shift"
+            addView(shiftBtn)
             rows[2].forEach { addView(letterKey(it)) }
             addView(backspace(side))
         })
@@ -945,6 +1262,7 @@ class KeyboardService : InputMethodService() {
             type(t)
             if (shiftState == 1) {
                 shiftState = 0
+                pendingBounce = 3
                 handler.postDelayed({ build() }, 150)
             }
         }
@@ -1114,7 +1432,11 @@ class KeyboardService : InputMethodService() {
             Style.PLAIN -> plainPressed
         }
         val vIn = if (heightDp < 48) 4 else 5
-        background = keyBg(normal, pressed, vIn)
+        background = if (glassActive() && style != Style.PLAIN && Color.alpha(normal) != 0) {
+            glassFace(style, vIn)
+        } else {
+            keyBg(normal, pressed, vIn)
+        }
         setPadding(0, 0, 0, 0)
         // Клавиша занимает всю свою ячейку: между клавишами нет промежутков.
         layoutParams = LinearLayout.LayoutParams(0, dp(heightDp), weight)
@@ -1184,6 +1506,107 @@ class KeyboardService : InputMethodService() {
         return InsetDrawable(g, dp(2), dp(vIn), dp(2), dp(vIn))
     }
 
+    // ---------- Liquid Glass ----------
+
+    private fun glassActive(): Boolean =
+        glassMode && Build.VERSION.SDK_INT >= 33 && GlassShaderHolder.shader != null
+
+    // Оттенок «тела» стекла для каждого вида клавиши
+    private fun glassTint(style: Style): Int {
+        val a: Int
+        val c: IntArray
+        if (night) {
+            when (style) {
+                Style.LETTER, Style.MOD -> { a = 30; c = intArrayOf(255, 255, 255) }
+                Style.SPECIAL -> { a = 18; c = intArrayOf(255, 255, 255) }
+                Style.LIGHT -> { a = 58; c = intArrayOf(255, 255, 255) }
+                Style.ENTER -> { a = 52; c = intArrayOf(255, 255, 255) }
+                else -> { a = 140; c = intArrayOf(10, 132, 255) }
+            }
+        } else {
+            when (style) {
+                Style.LETTER, Style.MOD -> { a = 86; c = intArrayOf(255, 255, 255) }
+                Style.SPECIAL -> { a = 56; c = intArrayOf(255, 255, 255) }
+                Style.LIGHT -> { a = 128; c = intArrayOf(255, 255, 255) }
+                Style.ENTER -> { a = 70; c = intArrayOf(120, 126, 142) }
+                else -> { a = 150; c = intArrayOf(10, 132, 255) }
+            }
+        }
+        return Color.argb(a, c[0], c[1], c[2])
+    }
+
+    private fun glassFace(style: Style, vIn: Int): Drawable {
+        val glass = LiquidGlassDrawable(
+            glassTint(style), dp(11).toFloat(), dp(9).toFloat(), dp(15).toFloat(), night
+        )
+        return InsetDrawable(glass, dp(2), dp(vIn), dp(2), dp(vIn))
+    }
+
+    // Подсветка следует за наклоном телефона, как у Apple
+    private val tiltListener = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            val tilt = (e.values[0] / 9.8f).coerceIn(-1f, 1f)
+            val target = -2.356f + tilt * 0.6f
+            val cur = GlassLight.angle
+            val next = cur + (target - cur) * 0.2f
+            if (abs(next - cur) > 0.004f) {
+                GlassLight.angle = next
+                currentPage?.let { invalidateGlass(it) }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) { }
+    }
+
+    private fun invalidateGlass(v: View) {
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) invalidateGlass(v.getChildAt(i))
+        } else {
+            v.invalidate()
+        }
+    }
+
+    private fun startTilt() {
+        if (sensorOn || !glassActive()) return
+        try {
+            val s = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+            sensorOn = sensorManager.registerListener(tiltListener, s, SensorManager.SENSOR_DELAY_UI)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopTilt() {
+        if (!sensorOn) return
+        try { sensorManager.unregisterListener(tiltListener) } catch (_: Exception) { }
+        sensorOn = false
+    }
+
+    private fun toggleGlass() {
+        if (Build.VERSION.SDK_INT < 33) {
+            Toast.makeText(this, "Liquid Glass работает на Android 13 и новее", Toast.LENGTH_SHORT).show()
+            return
+        }
+        glassMode = !glassMode
+        try { prefs.edit().putBoolean("glass", glassMode).apply() } catch (_: Exception) { }
+        if (glassMode) startTilt() else stopTilt()
+        applyBlur()
+        Toast.makeText(this, if (glassMode) "Liquid Glass включён" else "Liquid Glass выключен", Toast.LENGTH_SHORT).show()
+        build()
+    }
+
+    // Анимация стрелки Shift: подпрыгивает при включении, сильнее при Caps Lock
+    private fun playPendingBounce() {
+        val k = pendingBounce
+        if (k == 0) return
+        pendingBounce = 0
+        val btn = currentPage?.findViewWithTag<View>("shift") as? IconButton ?: return
+        when (k) {
+            1 -> btn.playBounce(7f)
+            2 -> btn.playBounce(11f)
+            else -> btn.playBounce(-3.5f)
+        }
+    }
+
     // Пружинящее нажатие: клавиша слегка сжимается и мягко возвращается с «отскоком»
     private fun pressAnim(v: View) {
         v.animate().cancel()
@@ -1226,6 +1649,34 @@ class KeyboardService : InputMethodService() {
             val screenW = resources.displayMetrics.widthPixels
             val x = ((keyL + keyR) / 2 - w / 2).coerceIn(0, screenW - w)
             val y = loc[1] + v.height - vIn - h
+            if (glassActive()) {
+                // Liquid Glass: над клавишей всплывает стеклянная линза с крупной буквой
+                val lensH = dp(58)
+                val lensW = (v.width - sideIn * 2 + dp(22)).coerceAtLeast(dp(52))
+                val lx = ((keyL + keyR) / 2 - lensW / 2).coerceIn(0, screenW - lensW)
+                val ly = loc[1] + vIn - lensH + dp(8)
+                var lp = previews[v]
+                if (lp == null) {
+                    val tvl = TextView(this).apply {
+                        text = label
+                        textSize = 30f
+                        includeFontPadding = false
+                        gravity = Gravity.CENTER
+                        setTextColor(textColor)
+                        background = LiquidGlassDrawable(
+                            glassTint(Style.LIGHT), dp(18).toFloat(), dp(12).toFloat(),
+                            dp(26).toFloat(), night, 1f
+                        )
+                    }
+                    lp = PopupWindow(tvl, lensW, lensH, false).apply {
+                        isTouchable = false
+                        isClippingEnabled = false
+                    }
+                    previews[v] = lp
+                }
+                if (!lp.isShowing) lp.showAtLocation(root, Gravity.NO_GRAVITY, lx, ly)
+                return
+            }
             var pw = previews[v]
             if (pw == null) {
                 val tv = TextView(this).apply {
@@ -1431,6 +1882,7 @@ class KeyboardService : InputMethodService() {
             else -> 0
         }
         lastShiftTap = now
+        pendingBounce = when (shiftState) { 1 -> 1; 2 -> 2; else -> 3 }
         build()
     }
 
