@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.ClipData
+import android.content.Intent
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
@@ -44,6 +45,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowInsetsController
 import android.view.animation.DecelerateInterpolator
@@ -58,6 +60,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 // ============================================================
 //  Значки (рисуются кодом, отдельные файлы не нужны)
@@ -65,7 +69,7 @@ import kotlin.math.abs
 
 internal enum class Ic {
     COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE, SMILE, GLOBE,
-    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN, SMILE_FILL, SEARCH, VIBRO, GLASS
+    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN, SMILE_FILL, SEARCH, VIBRO, GLASS, SETTINGS
 }
 
 internal class IconDrawable(private val kind: Ic, tint: Int, private val inner: Int = Color.TRANSPARENT) : Drawable() {
@@ -205,6 +209,19 @@ internal class IconDrawable(private val kind: Ic, tint: Int, private val inner: 
             Ic.SEARCH -> {
                 c.drawCircle(10.5f, 10.5f, 5.8f, p)
                 c.drawLine(14.8f, 14.8f, 19.5f, 19.5f, p)
+            }
+            Ic.SETTINGS -> {
+                c.drawCircle(12f, 12f, 3.2f, p)
+                c.drawCircle(12f, 12f, 7.1f, p)
+                val keep = p.strokeWidth
+                p.strokeWidth = 3.4f
+                for (i in 0 until 8) {
+                    val a = Math.toRadians(i * 45.0)
+                    val cs = Math.cos(a).toFloat()
+                    val sn = Math.sin(a).toFloat()
+                    c.drawLine(12f + cs * 8.2f, 12f + sn * 8.2f, 12f + cs * 9.9f, 12f + sn * 9.9f, p)
+                }
+                p.strokeWidth = keep
             }
             Ic.GLASS -> {
                 path.reset()
@@ -594,6 +611,348 @@ half4 main(float2 fc) {
 }
 """
 
+// ======================================================================
+//  Эффекты печатания: частицы, которые вылетают при нажатии клавиш
+// ======================================================================
+internal object Fx {
+    const val SPARKS = 1     // искры
+    const val CONFETTI = 2   // конфетти
+    const val BUBBLES = 4    // пузыри
+    const val RIPPLE = 8     // волна
+    const val STARS = 16     // звёзды
+    const val HEARTS = 32    // сердечки
+    const val EMBERS = 64    // огонь
+    const val GLOW = 128     // неоновое свечение
+    const val GHOST = 256    // улетающая буква
+}
+
+internal class ParticleView(context: Context) : View(context) {
+    private class P {
+        var alive = false
+        var kind = 0
+        var x = 0f
+        var y = 0f
+        var vx = 0f
+        var vy = 0f
+        var gy = 0f
+        var age = 0f
+        var life = 1f
+        var size = 1f
+        var rot = 0f
+        var vrot = 0f
+        var color = 0
+        var text: String? = null
+        var wob = 0f
+        var wobSpeed = 0f
+        var seed = 0f
+    }
+
+    // экранные координаты левого верхнего угла (нужны, когда вид стоит во всплывающем окне)
+    var originX = 0f
+    var originY = 0f
+
+    private val d = resources.displayMetrics.density
+    private val ps = Array(300) { P() }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    private val rnd = java.util.Random()
+    private val hsv = FloatArray(3)
+    private var last = 0L
+
+    private val cGold = intArrayOf(0xFFFFD60A.toInt(), 0xFFFFFFFF.toInt(), 0xFFFF9F0A.toInt())
+    private val cPastel = intArrayOf(0xFF9AD7FF.toInt(), 0xFFFFFFFF.toInt(), 0xFFB28DFF.toInt())
+    private val cStars = intArrayOf(0xFFFFD60A.toInt(), 0xFFFFFFFF.toInt(), 0xFFFF7AD9.toInt())
+    private val cHearts = intArrayOf(0xFFFF375F.toInt(), 0xFFFF6482.toInt(), 0xFFFF2D55.toInt())
+    private val cFire = intArrayOf(0xFFFF9F0A.toInt(), 0xFFFF453A.toInt(), 0xFFFFD60A.toInt())
+    private val cGlow = intArrayOf(0xFF0A84FF.toInt(), 0xFFBF5AF2.toInt(), 0xFF64D2FF.toInt())
+    private val cRing = intArrayOf(0xFFFFFFFF.toInt(), 0xFF64D2FF.toInt())
+
+    private fun rainbow(): Int {
+        hsv[0] = rnd.nextFloat() * 360f
+        hsv[1] = 0.8f
+        hsv[2] = 1f
+        return Color.HSVToColor(hsv)
+    }
+
+    // mode: 0 авто (цвета эффекта), 1 белый, 2 радуга, 3 синий
+    private fun pick(mode: Int, accent: Int, auto: IntArray): Int = when (mode) {
+        1 -> Color.WHITE
+        2 -> rainbow()
+        3 -> accent
+        else -> auto[rnd.nextInt(auto.size)]
+    }
+
+    private fun obtain(): P? {
+        for (p in ps) {
+            if (!p.alive) {
+                p.alive = true
+                return p
+            }
+        }
+        return null
+    }
+
+    private fun setup(
+        p: P, kind: Int, x: Float, y: Float, vx: Float, vy: Float, gy: Float,
+        life: Float, size: Float, color: Int
+    ) {
+        p.kind = kind
+        p.x = x
+        p.y = y
+        p.vx = vx
+        p.vy = vy
+        p.gy = gy
+        p.age = 0f
+        p.life = life
+        p.size = size
+        p.color = color
+        p.rot = 0f
+        p.vrot = 0f
+        p.text = null
+        p.wob = 0f
+        p.wobSpeed = 0f
+        p.seed = rnd.nextFloat() * 6.28f
+    }
+
+    fun spawn(mask: Int, power: Int, colorMode: Int, accent: Int, x: Float, y: Float, label: String?) {
+        val k = when (power) { 0 -> 0.65f; 2 -> 1.7f; else -> 1f }
+        val tau = 6.2831853f
+
+        if ((mask and Fx.GLOW) != 0) {
+            val p = obtain()
+            if (p != null) {
+                setup(p, 7, x, y, 0f, 0f, 0f, 0.45f, (46f + 18f * power) * d, pick(colorMode, accent, cGlow))
+            }
+        }
+        if ((mask and Fx.RIPPLE) != 0) {
+            val p1 = obtain()
+            if (p1 != null) {
+                setup(p1, 3, x, y, 0f, 0f, 0f, 0.55f, (52f + 26f * power) * d, pick(colorMode, accent, cRing))
+            }
+            val p2 = obtain()
+            if (p2 != null) {
+                setup(p2, 3, x, y, 0f, 0f, 0f, 0.8f, (80f + 34f * power) * d, pick(colorMode, accent, cRing))
+            }
+        }
+        if ((mask and Fx.SPARKS) != 0) {
+            repeat((10 * k).toInt()) {
+                val p = obtain() ?: return
+                val a = rnd.nextFloat() * tau
+                val sp = (150f + rnd.nextFloat() * 260f) * d
+                setup(
+                    p, 0, x, y, cos(a) * sp, sin(a) * sp, 620f * d,
+                    0.42f + rnd.nextFloat() * 0.4f, (1.6f + rnd.nextFloat() * 1.8f) * d,
+                    pick(colorMode, accent, cGold)
+                )
+            }
+        }
+        if ((mask and Fx.CONFETTI) != 0) {
+            repeat((11 * k).toInt()) {
+                val p = obtain() ?: return
+                val a = -1.5708f + (rnd.nextFloat() - 0.5f) * 2f
+                val sp = (260f + rnd.nextFloat() * 380f) * d
+                val col = if (colorMode == 0) rainbow() else pick(colorMode, accent, cRing)
+                setup(
+                    p, 1, x, y, cos(a) * sp, sin(a) * sp, 1100f * d,
+                    0.9f + rnd.nextFloat() * 0.7f, (3.2f + rnd.nextFloat() * 3f) * d, col
+                )
+                p.vrot = (rnd.nextFloat() - 0.5f) * 1500f
+                p.rot = rnd.nextFloat() * 360f
+            }
+        }
+        if ((mask and Fx.BUBBLES) != 0) {
+            repeat((4 * k).toInt().coerceAtLeast(1)) {
+                val p = obtain() ?: return
+                setup(
+                    p, 2, x + (rnd.nextFloat() - 0.5f) * 20f * d, y,
+                    (rnd.nextFloat() - 0.5f) * 70f * d, -(70f + rnd.nextFloat() * 150f) * d, -40f * d,
+                    1f + rnd.nextFloat() * 0.6f, (5f + rnd.nextFloat() * 8f) * d,
+                    pick(colorMode, accent, cPastel)
+                )
+                p.wob = (10f + rnd.nextFloat() * 18f) * d
+                p.wobSpeed = 4f + rnd.nextFloat() * 4f
+            }
+        }
+        if ((mask and Fx.STARS) != 0) {
+            repeat((3 * k).toInt().coerceAtLeast(1)) {
+                val p = obtain() ?: return
+                val a = rnd.nextFloat() * tau
+                val sp = (110f + rnd.nextFloat() * 170f) * d
+                setup(
+                    p, 4, x, y, cos(a) * sp, sin(a) * sp, 260f * d,
+                    0.75f + rnd.nextFloat() * 0.4f, (5f + rnd.nextFloat() * 5f) * d,
+                    pick(colorMode, accent, cStars)
+                )
+                p.vrot = (rnd.nextFloat() - 0.5f) * 540f
+            }
+        }
+        if ((mask and Fx.HEARTS) != 0) {
+            repeat((3 * k).toInt().coerceAtLeast(1)) {
+                val p = obtain() ?: return
+                setup(
+                    p, 5, x, y, (rnd.nextFloat() - 0.5f) * 60f * d, -(100f + rnd.nextFloat() * 170f) * d,
+                    -20f * d, 1f + rnd.nextFloat() * 0.5f, (6f + rnd.nextFloat() * 6f) * d,
+                    pick(colorMode, accent, cHearts)
+                )
+                p.wob = (8f + rnd.nextFloat() * 14f) * d
+                p.wobSpeed = 3f + rnd.nextFloat() * 3f
+            }
+        }
+        if ((mask and Fx.EMBERS) != 0) {
+            repeat((8 * k).toInt()) {
+                val p = obtain() ?: return
+                setup(
+                    p, 6, x, y, (rnd.nextFloat() - 0.5f) * 110f * d, -(120f + rnd.nextFloat() * 260f) * d,
+                    -60f * d, 0.5f + rnd.nextFloat() * 0.6f, (2f + rnd.nextFloat() * 3f) * d,
+                    pick(colorMode, accent, cFire)
+                )
+            }
+        }
+        if ((mask and Fx.GHOST) != 0 && !label.isNullOrBlank()) {
+            val p = obtain()
+            if (p != null) {
+                val col = if (colorMode == 0) Color.WHITE else pick(colorMode, accent, cRing)
+                setup(p, 8, x, y, 0f, -150f * d, 0f, 0.65f, 26f * d, col)
+                p.text = label
+            }
+        }
+        invalidate()
+    }
+
+    private fun withAlpha(color: Int, a: Float): Int {
+        val al = (Color.alpha(color) * a.coerceIn(0f, 1f)).toInt()
+        return (color and 0x00FFFFFF) or (al shl 24)
+    }
+
+    override fun onDraw(c: Canvas) {
+        val now = System.nanoTime()
+        var dt = if (last == 0L) 0.016f else (now - last) / 1_000_000_000f
+        last = now
+        if (dt > 0.033f) dt = 0.033f
+        var any = false
+        for (p in ps) {
+            if (!p.alive) continue
+            p.age += dt
+            if (p.age >= p.life) {
+                p.alive = false
+                continue
+            }
+            any = true
+            p.vy += p.gy * dt
+            if (p.kind == 1) {
+                p.vx *= (1f - 1.3f * dt)
+                p.vy *= (1f - 0.6f * dt)
+            }
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            if (p.wob != 0f) p.x += sin(p.age * p.wobSpeed + p.seed) * p.wob * dt
+            p.rot += p.vrot * dt
+            drawOne(c, p)
+        }
+        if (any) postInvalidateOnAnimation() else last = 0L
+    }
+
+    private fun drawOne(c: Canvas, p: P) {
+        val t = p.age / p.life
+        val fade = if (t < 0.65f) 1f else (1f - t) / 0.35f
+        when (p.kind) {
+            0 -> { // искра: короткий штрих по направлению полёта
+                paint.style = Paint.Style.STROKE
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.strokeWidth = p.size
+                paint.color = withAlpha(p.color, 1f - t)
+                c.drawLine(p.x, p.y, p.x - p.vx * 0.035f, p.y - p.vy * 0.035f, paint)
+            }
+            1 -> { // конфетти
+                paint.style = Paint.Style.FILL
+                paint.color = withAlpha(p.color, fade)
+                c.save()
+                c.translate(p.x, p.y)
+                c.rotate(p.rot)
+                c.drawRect(-p.size, -p.size * 0.6f, p.size, p.size * 0.6f, paint)
+                c.restore()
+            }
+            2 -> { // пузырь с бликом
+                val r = p.size * (0.8f + 0.4f * t)
+                paint.style = Paint.Style.FILL
+                paint.color = withAlpha(p.color, 0.12f * (1f - t))
+                c.drawCircle(p.x, p.y, r, paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1.5f * d
+                paint.color = withAlpha(p.color, 0.8f * (1f - t))
+                c.drawCircle(p.x, p.y, r, paint)
+                paint.style = Paint.Style.FILL
+                paint.color = withAlpha(Color.WHITE, 0.8f * (1f - t))
+                c.drawCircle(p.x - r * 0.35f, p.y - r * 0.35f, r * 0.16f, paint)
+            }
+            3 -> { // расходящаяся волна
+                val e = 1f - (1f - t) * (1f - t)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = (3f * (1f - t) + 1f) * d
+                paint.color = withAlpha(p.color, 0.85f * (1f - t))
+                c.drawCircle(p.x, p.y, p.size * e, paint)
+            }
+            4 -> { // звезда
+                val outer = p.size * (1f - t * 0.3f)
+                val inner = outer * 0.45f
+                path.reset()
+                for (i in 0 until 10) {
+                    val r = if (i % 2 == 0) outer else inner
+                    val a = Math.toRadians((p.rot + i * 36f - 90f).toDouble()).toFloat()
+                    val px = p.x + cos(a) * r
+                    val py = p.y + sin(a) * r
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
+                path.close()
+                paint.style = Paint.Style.FILL
+                paint.color = withAlpha(p.color, fade)
+                c.drawPath(path, paint)
+            }
+            5 -> { // сердечко
+                val s = p.size * (0.8f + 0.4f * minOf(t * 3f, 1f))
+                path.reset()
+                path.moveTo(0f, s * 0.9f)
+                path.cubicTo(-s * 1.3f, s * 0.1f, -s * 0.9f, -s * 0.9f, 0f, -s * 0.35f)
+                path.cubicTo(s * 0.9f, -s * 0.9f, s * 1.3f, s * 0.1f, 0f, s * 0.9f)
+                path.close()
+                c.save()
+                c.translate(p.x, p.y)
+                c.rotate(sin(p.age * 3f + p.seed) * 12f)
+                paint.style = Paint.Style.FILL
+                paint.color = withAlpha(p.color, fade)
+                c.drawPath(path, paint)
+                c.restore()
+            }
+            6 -> { // уголёк со свечением
+                val r = p.size * (1f - t * 0.7f)
+                paint.style = Paint.Style.FILL
+                paint.color = withAlpha(p.color, 0.25f * (1f - t))
+                c.drawCircle(p.x, p.y, r * 2.4f, paint)
+                paint.color = withAlpha(p.color, 1f - t)
+                c.drawCircle(p.x, p.y, r, paint)
+            }
+            7 -> { // неоновая вспышка
+                val e = 1f - (1f - t) * (1f - t)
+                val radius = p.size * (0.4f + 0.8f * e)
+                paint.style = Paint.Style.FILL
+                for (i in 0 until 3) {
+                    paint.color = withAlpha(p.color, (0.22f + 0.14f * i) * (1f - t))
+                    c.drawCircle(p.x, p.y, radius * (1f - i * 0.25f), paint)
+                }
+            }
+            8 -> { // улетающая буква
+                val e = 1f - (1f - t) * (1f - t)
+                paint.style = Paint.Style.FILL
+                paint.textAlign = Paint.Align.CENTER
+                paint.textSize = p.size * (1f + 0.9f * e)
+                paint.color = withAlpha(p.color, 0.9f * (1f - t))
+                c.drawText(p.text ?: "", p.x, p.y, paint)
+                paint.textAlign = Paint.Align.LEFT
+            }
+        }
+    }
+}
+
 internal class EmojiCat(val icon: String, val items: List<String>)
 
 // ============================================================
@@ -623,6 +982,23 @@ class KeyboardService : InputMethodService() {
     private var glassMode = true          // Liquid Glass (переключается на панели буфера)
     private var pendingBounce = 0         // 1: Shift, 2: Caps Lock, 3: сброс Shift
     private var pendingLangDir = 0        // направление анимации смены языка (+1 / -1)
+
+    // Настройки (меняются в окне «Настройки клавиатуры»)
+    private var themePref = 0             // 0 авто, 1 светлая, 2 тёмная
+    private var heightLevel = 1           // 0 низкая, 1 средняя, 2 высокая
+    private var fxMask = 0                // включённые эффекты печатания (биты Fx)
+    private var fxPower = 1
+    private var fxColor = 0
+    private var soundOn = true
+    private var previewOn = true
+    private var dblSpace = true
+    private var settingsSig = ""
+
+    // всплывающее окно для частиц и режим координат всплывающих окон
+    private var fxPopup: PopupWindow? = null
+    private var fxView: ParticleView? = null
+    private var fxTag = ""
+    private var popupMode = -1            // -1 неизвестно, 0 экранные координаты, 1 координаты окна клавиатуры
     private var pendingGlobeSpin = false
     private val prewarmQueue = ArrayDeque<() -> Unit>()
     private var prewarmRunning = false
@@ -767,17 +1143,14 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
-        glassMode = try { prefs.getBoolean("glass", true) } catch (_: Exception) { true }
-        hapMode = try {
-            HapMode.values().getOrElse(prefs.getInt("hap", HapMode.SOFT.ordinal)) { HapMode.SOFT }
-        } catch (_: Exception) {
-            HapMode.SOFT
-        }
+        loadSettings()
+        settingsSig = settingsSignature()
         try { clipboard.addPrimaryClipChangedListener(clipListener) } catch (_: Exception) { }
     }
 
     override fun onDestroy() {
         stopTilt()
+        hideFx()
         try { clipboard.removePrimaryClipChangedListener(clipListener) } catch (_: Exception) { }
         super.onDestroy()
     }
@@ -807,6 +1180,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        refreshSettings()
         val cls = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
         layer = if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE)
             Layer.NUMBERS else Layer.LETTERS
@@ -832,11 +1206,13 @@ class KeyboardService : InputMethodService() {
     override fun onWindowHidden() {
         super.onWindowHidden()
         stopTilt()
+        hideFx()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         stopTilt()
+        hideFx()
         hidePreview()
         handler.removeCallbacksAndMessages(null)
     }
@@ -874,8 +1250,9 @@ class KeyboardService : InputMethodService() {
     // ---------- тема ----------
 
     private fun updateTheme() {
-        night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
+        night = when (themePref) { 1 -> false; 2 -> true; else -> systemDark }
         val blur = supportsBlur()
         val white = Color.WHITE
         if (night) {
@@ -958,7 +1335,10 @@ class KeyboardService : InputMethodService() {
 
     // Высота ряда: на буквах обычная, на остальных слоях ниже, чтобы окно клавиатуры
     // не меняло высоту при переключении (иначе приложение «дёргается»)
-    private fun rowH(): Int = if (layer == Layer.LETTERS && !editing) KEY_H else COMPACT_H
+    private fun keyH(): Int = when (heightLevel) { 0 -> 50; 2 -> 62; else -> KEY_H }
+
+    private fun rowH(): Int =
+        if (layer == Layer.LETTERS && !editing) keyH() else (4 * keyH() - BAR_H) / 4
 
     // Страницы без изменяющегося содержимого кэшируются
     private fun pageKey(): String? {
@@ -966,7 +1346,7 @@ class KeyboardService : InputMethodService() {
         if (layer == Layer.EMOJI && emojiCat == 0) return null
         val search = ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION) ==
             EditorInfo.IME_ACTION_SEARCH
-        return "$layer|$russian|$shiftState|$emojiCat|$search|$hapMode|${glassActive()}"
+        return "$layer|$russian|$shiftState|$emojiCat|$search|$hapMode|${glassActive()}|$heightLevel"
     }
 
     private fun makePage(): LinearLayout {
@@ -1137,9 +1517,9 @@ class KeyboardService : InputMethodService() {
         addView(iconKey(Ic.VIBRO, 1f, if (hapMode == HapMode.OFF) Style.SPECIAL else Style.LIGHT, BAR_H) {
             cycleHaptic()
         })
-        // Переключатель Liquid Glass
-        addView(iconKey(Ic.GLASS, 1f, if (glassActive()) Style.ACCENT else Style.SPECIAL, BAR_H) {
-            toggleGlass()
+        // Настройки клавиатуры (открываются на весь экран)
+        addView(iconKey(Ic.SETTINGS, 1f, Style.SPECIAL, BAR_H) {
+            openSettings()
         })
     }
 
@@ -1369,6 +1749,7 @@ class KeyboardService : InputMethodService() {
                     v.isPressed = true
                     feedback(v, AudioManager.FX_KEYPRESS_DELETE, Hap.DELETE)
                     pressAnim(v)
+                    spawnFx(v, null)
                     deleteOne()
                     handler.postDelayed(repeatDelete, 400)
                 }
@@ -1398,6 +1779,7 @@ class KeyboardService : InputMethodService() {
                     v.isPressed = true
                     feedback(v, AudioManager.FX_KEYPRESS_SPACEBAR, Hap.SPACE)
                     pressAnim(v)
+                    spawnFx(v, null)
                     downX = e.x
                     lastX = e.x
                     acc = 0f
@@ -1526,9 +1908,10 @@ class KeyboardService : InputMethodService() {
                     v.isPressed = true
                     feedback(v, fx, hapFor(style))
                     pressAnim(v)
+                    if (heightDp >= 44) spawnFx(v, if (label.length == 1) label else null)
                     longPressed = false
                     if (instant) {
-                        if ((style == Style.LETTER || style == Style.PLAIN) && label.length == 1) showPreview(v, label)
+                        if (previewOn && (style == Style.LETTER || style == Style.PLAIN) && label.length == 1) showPreview(v, label)
                         onClick()
                     }
                     if (alts.isNotEmpty()) {
@@ -1661,17 +2044,141 @@ class KeyboardService : InputMethodService() {
         sensorOn = false
     }
 
-    private fun toggleGlass() {
-        if (Build.VERSION.SDK_INT < 33) {
-            Toast.makeText(this, "Liquid Glass работает на Android 13 и новее", Toast.LENGTH_SHORT).show()
-            return
+    // ---------- настройки ----------
+
+    private fun loadSettings() {
+        try {
+            glassMode = prefs.getBoolean("glass", true)
+            hapMode = HapMode.values().getOrElse(prefs.getInt("hap", HapMode.SOFT.ordinal)) { HapMode.SOFT }
+            themePref = prefs.getInt("theme", 0).coerceIn(0, 2)
+            heightLevel = prefs.getInt("height", 1).coerceIn(0, 2)
+            fxMask = prefs.getInt("fx_mask", 0)
+            fxPower = prefs.getInt("fx_power", 1).coerceIn(0, 2)
+            fxColor = prefs.getInt("fx_color", 0).coerceIn(0, 3)
+            soundOn = prefs.getBoolean("sound", true)
+            previewOn = prefs.getBoolean("preview", true)
+            dblSpace = prefs.getBoolean("dblspace", true)
+        } catch (_: Exception) {
         }
-        glassMode = !glassMode
-        try { prefs.edit().putBoolean("glass", glassMode).apply() } catch (_: Exception) { }
-        if (glassMode) startTilt() else stopTilt()
+        effects.clear()
+    }
+
+    private fun settingsSignature(): String = try {
+        prefs.all.entries.sortedBy { it.key }.joinToString("|") { "${it.key}=${it.value}" }
+    } catch (_: Exception) {
+        ""
+    }
+
+    // Если настройки изменили в окне настроек, применяем их при показе клавиатуры
+    private fun refreshSettings() {
+        val sig = settingsSignature()
+        if (sig == settingsSig) return
+        settingsSig = sig
+        loadSettings()
+        pageCache.clear()
+        themeSig = ""
         applyBlur()
-        Toast.makeText(this, if (glassMode) "Liquid Glass включён" else "Liquid Glass выключен", Toast.LENGTH_SHORT).show()
-        build()
+        if (glassActive()) startTilt() else stopTilt()
+    }
+
+    private fun openSettings() {
+        try {
+            val i = Intent(this, SettingsActivity::class.java)
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            startActivity(i)
+            requestHideSelf(0)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось открыть настройки", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // ---------- координаты всплывающих окон ----------
+    // Положение дочернего окна может отсчитываться от экрана или от окна клавиатуры.
+    // Определяем это один раз по факту, поэтому пузыри и частицы встают точно.
+
+    private fun popupArgs(sx: Int, sy: Int): IntArray {
+        if (popupMode == 0) return intArrayOf(sx, sy)
+        val a = IntArray(2)
+        val b = IntArray(2)
+        root.getLocationOnScreen(a)
+        root.getLocationInWindow(b)
+        return intArrayOf(sx - (a[0] - b[0]), sy - (a[1] - b[1]))
+    }
+
+    private fun showAtScreen(pw: PopupWindow, sx: Int, sy: Int) {
+        val args = popupArgs(sx, sy)
+        pw.showAtLocation(root, Gravity.NO_GRAVITY, args[0], args[1])
+        if (popupMode == -1) {
+            val cv = pw.contentView ?: return
+            cv.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+                override fun onGlobalLayout() {
+                    if (cv.width == 0) return
+                    cv.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                    if (popupMode != -1) return
+                    val loc = IntArray(2)
+                    cv.getLocationOnScreen(loc)
+                    if (abs(loc[0] - sx) <= 3 && abs(loc[1] - sy) <= 3) {
+                        popupMode = 1
+                    } else {
+                        popupMode = 0
+                        try { pw.update(sx, sy, -1, -1) } catch (_: Exception) { }
+                    }
+                }
+            })
+        }
+    }
+
+    // ---------- эффекты печатания ----------
+
+    // Частицы рисуются в прозрачном окне над клавиатурой и летят поверх приложения
+    private fun ensureFxView(): ParticleView? {
+        if (fxMask == 0) return null
+        return try {
+            val rootLoc = IntArray(2)
+            root.getLocationOnScreen(rootLoc)
+            val screenW = resources.displayMetrics.widthPixels
+            val extra = dp(360)
+            val h = root.height + extra
+            val sy = rootLoc[1] - extra
+            val tag = "$h|$screenW|$sy"
+            val existing = fxView
+            if (existing != null && fxPopup?.isShowing == true && fxTag == tag) return existing
+            try { fxPopup?.dismiss() } catch (_: Exception) { }
+            val view = ParticleView(this)
+            view.originX = 0f
+            view.originY = sy.toFloat()
+            val pw = PopupWindow(view, screenW, h, false).apply {
+                isTouchable = false
+                isClippingEnabled = false
+            }
+            showAtScreen(pw, 0, sy)
+            fxPopup = pw
+            fxView = view
+            fxTag = tag
+            view
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun spawnFx(v: View, label: String?) {
+        if (fxMask == 0) return
+        val view = ensureFxView() ?: return
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        view.spawn(
+            fxMask, fxPower, fxColor, accentColor,
+            loc[0] + v.width / 2f - view.originX,
+            loc[1] + v.height / 2f - view.originY,
+            label
+        )
+    }
+
+    private fun hideFx() {
+        try { fxPopup?.dismiss() } catch (_: Exception) { }
+        fxPopup = null
+        fxView = null
+        fxTag = ""
     }
 
     // Анимация стрелки Shift: подпрыгивает при включении, сильнее при Caps Lock
@@ -1758,7 +2265,7 @@ class KeyboardService : InputMethodService() {
                     }
                     previews[v] = lp
                 }
-                if (!lp.isShowing) lp.showAtLocation(root, Gravity.NO_GRAVITY, lx, ly)
+                if (!lp.isShowing) showAtScreen(lp, lx, ly)
                 return
             }
             var pw = previews[v]
@@ -1781,7 +2288,7 @@ class KeyboardService : InputMethodService() {
                 }
                 previews[v] = pw
             }
-            if (!pw.isShowing) pw.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
+            if (!pw.isShowing) showAtScreen(pw, x, y)
         } catch (_: Exception) {
         }
     }
@@ -1825,7 +2332,7 @@ class KeyboardService : InputMethodService() {
             val screenW = resources.displayMetrics.widthPixels
             val x = (loc[0] + v.width / 2 - totalW / 2).coerceIn(0, screenW - totalW)
             val y = loc[1] - totalH + dp(6)
-            pw.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
+            showAtScreen(pw, x, y)
             altPopup = pw
             altCells = cells
             altLeft = x + pad
@@ -2119,7 +2626,7 @@ class KeyboardService : InputMethodService() {
                 )
             }
         }
-        audio.playSoundEffect(fx)
+        if (soundOn) audio.playSoundEffect(fx)
     }
 
     // Текст идёт в поле ввода, а в режиме редактирования записи, в её буфер
@@ -2135,7 +2642,7 @@ class KeyboardService : InputMethodService() {
     // Двойной пробел после слова ставит точку и пробел
     private fun typeSpace() {
         val now = System.currentTimeMillis()
-        if (!editing && now - lastSpaceTime < 500) {
+        if (dblSpace && !editing && now - lastSpaceTime < 500) {
             val ic = currentInputConnection
             val before = ic?.getTextBeforeCursor(2, 0)
             if (ic != null && before != null && before.length == 2 &&
