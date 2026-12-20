@@ -271,15 +271,12 @@ class MainActivity : Activity() {
         g.cornerRadius = ui.dp(26).toFloat()
         box.background = g
 
-        // значок: белый пиксельный android на чёрном
+        // значок: клавиатура на чёрном
         val iconBox = FrameLayout(this)
         iconBox.background = ui.round(Color.BLACK, 22)
-        val img = ImageView(this)
-        img.setImageResource(R.drawable.ic_android_pixel)
-        img.scaleType = ImageView.ScaleType.FIT_CENTER
-        val ip = FrameLayout.LayoutParams(ui.dp(60), ui.dp(60))
-        ip.gravity = Gravity.CENTER
-        iconBox.addView(img, ip)
+        val glyph = ui.label("⌨", 36f, Color.WHITE, true)
+        glyph.gravity = Gravity.CENTER
+        iconBox.addView(glyph, FrameLayout.LayoutParams(ui.MATCH, ui.MATCH))
         box.addView(iconBox, LinearLayout.LayoutParams(ui.dp(84), ui.dp(84)))
 
         val texts = LinearLayout(this)
