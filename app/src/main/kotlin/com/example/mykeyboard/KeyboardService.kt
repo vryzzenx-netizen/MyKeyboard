@@ -407,7 +407,8 @@ internal class LiquidGlassDrawable(
     private val bezelPx: Float,
     private val thickPx: Float,
     private val dark: Boolean,
-    private val fixedPress: Float = -1f
+    private val fixedPress: Float = -1f,
+    private val specMul: Float = 1f
 ) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
@@ -457,7 +458,7 @@ internal class LiquidGlassDrawable(
                 Color.red(tint) / 255f, Color.green(tint) / 255f,
                 Color.blue(tint) / 255f, Color.alpha(tint) / 255f
             )
-            sh.setFloatUniform("uSpec", if (dark) 1f else 0.8f)
+            sh.setFloatUniform("uSpec", (if (dark) 1f else 0.8f) * specMul)
             sh.setFloatUniform("uDisp", 0.06f)
             sh.setFloatUniform("uEnv", 1f)
             paint.shader = sh
@@ -624,6 +625,10 @@ internal object Fx {
     const val EMBERS = 64    // огонь
     const val GLOW = 128     // неоновое свечение
     const val GHOST = 256    // улетающая буква
+    const val BEADS = 512    // шарики (сыплются вниз)
+    const val SNOW = 1024    // снег
+    const val GLITTER = 2048 // блёстки
+    const val COINS = 4096   // монетки
 }
 
 internal class ParticleView(context: Context) : View(context) {
@@ -650,6 +655,7 @@ internal class ParticleView(context: Context) : View(context) {
     // экранные координаты левого верхнего угла (нужны, когда вид стоит во всплывающем окне)
     var originX = 0f
     var originY = 0f
+    var sizeScale = 1f
 
     private val d = resources.displayMetrics.density
     private val ps = Array(300) { P() }
@@ -666,6 +672,10 @@ internal class ParticleView(context: Context) : View(context) {
     private val cFire = intArrayOf(0xFFFF9F0A.toInt(), 0xFFFF453A.toInt(), 0xFFFFD60A.toInt())
     private val cGlow = intArrayOf(0xFF0A84FF.toInt(), 0xFFBF5AF2.toInt(), 0xFF64D2FF.toInt())
     private val cRing = intArrayOf(0xFFFFFFFF.toInt(), 0xFF64D2FF.toInt())
+    private val cSnow = intArrayOf(0xFFFFFFFF.toInt(), 0xFFDCEBFF.toInt(), 0xFFBFE0FF.toInt())
+    private val cGlitter = intArrayOf(
+        0xFFFFD60A.toInt(), 0xFFFFFFFF.toInt(), 0xFFFF7AD9.toInt(), 0xFF64D2FF.toInt()
+    )
 
     private fun rainbow(): Int {
         hsv[0] = rnd.nextFloat() * 360f
@@ -704,7 +714,7 @@ internal class ParticleView(context: Context) : View(context) {
         p.gy = gy
         p.age = 0f
         p.life = life
-        p.size = size
+        p.size = size * sizeScale
         p.color = color
         p.rot = 0f
         p.vrot = 0f
@@ -808,6 +818,52 @@ internal class ParticleView(context: Context) : View(context) {
                 )
             }
         }
+        if ((mask and Fx.BEADS) != 0) {
+            repeat((7 * k).toInt().coerceAtLeast(1)) {
+                val p = obtain() ?: return
+                val col = if (colorMode == 0) rainbow() else pick(colorMode, accent, cRing)
+                setup(
+                    p, 9, x + (rnd.nextFloat() - 0.5f) * 28f * d, y + 4f * d,
+                    (rnd.nextFloat() - 0.5f) * 90f * d, rnd.nextFloat() * 60f * d, 620f * d,
+                    0.9f + rnd.nextFloat() * 0.6f, (3.5f + rnd.nextFloat() * 3f) * d, col
+                )
+            }
+        }
+        if ((mask and Fx.SNOW) != 0) {
+            repeat((6 * k).toInt().coerceAtLeast(1)) {
+                val p = obtain() ?: return
+                setup(
+                    p, 10, x + (rnd.nextFloat() - 0.5f) * 48f * d, y,
+                    (rnd.nextFloat() - 0.5f) * 36f * d, (20f + rnd.nextFloat() * 40f) * d, 120f * d,
+                    1.6f + rnd.nextFloat() * 0.8f, (2f + rnd.nextFloat() * 2.5f) * d,
+                    pick(colorMode, accent, cSnow)
+                )
+                p.wob = (10f + rnd.nextFloat() * 14f) * d
+                p.wobSpeed = 2f + rnd.nextFloat() * 2f
+            }
+        }
+        if ((mask and Fx.GLITTER) != 0) {
+            repeat((9 * k).toInt().coerceAtLeast(1)) {
+                val p = obtain() ?: return
+                val col = if (colorMode == 0) pick(0, accent, cGlitter) else pick(colorMode, accent, cRing)
+                setup(
+                    p, 11, x + (rnd.nextFloat() - 0.5f) * 44f * d, y,
+                    (rnd.nextFloat() - 0.5f) * 60f * d, rnd.nextFloat() * 40f * d, 260f * d,
+                    1f + rnd.nextFloat() * 0.6f, (2f + rnd.nextFloat() * 2f) * d, col
+                )
+            }
+        }
+        if ((mask and Fx.COINS) != 0) {
+            repeat((4 * k).toInt().coerceAtLeast(1)) {
+                val p = obtain() ?: return
+                setup(
+                    p, 12, x + (rnd.nextFloat() - 0.5f) * 30f * d, y,
+                    (rnd.nextFloat() - 0.5f) * 80f * d, rnd.nextFloat() * 40f * d, 700f * d,
+                    1f + rnd.nextFloat() * 0.4f, (6f + rnd.nextFloat() * 3f) * d,
+                    0xFFFFD60A.toInt()
+                )
+            }
+        }
         if ((mask and Fx.GHOST) != 0 && !label.isNullOrBlank()) {
             val p = obtain()
             if (p != null) {
@@ -839,6 +895,7 @@ internal class ParticleView(context: Context) : View(context) {
             }
             any = true
             p.vy += p.gy * dt
+            if (p.kind == 10 && p.vy > 110f * d) p.vy = 110f * d
             if (p.kind == 1) {
                 p.vx *= (1f - 1.3f * dt)
                 p.vy *= (1f - 0.6f * dt)
@@ -940,6 +997,51 @@ internal class ParticleView(context: Context) : View(context) {
                     c.drawCircle(p.x, p.y, radius * (1f - i * 0.25f), paint)
                 }
             }
+            9 -> { // шарик с бликом
+                paint.style = Paint.Style.FILL
+                paint.color = withAlpha(p.color, fade)
+                c.drawCircle(p.x, p.y, p.size, paint)
+                paint.color = withAlpha(Color.WHITE, 0.55f * fade)
+                c.drawCircle(p.x - p.size * 0.3f, p.y - p.size * 0.3f, p.size * 0.28f, paint)
+            }
+            10 -> { // снежинка
+                paint.style = Paint.Style.FILL
+                paint.color = withAlpha(p.color, 0.18f * fade)
+                c.drawCircle(p.x, p.y, p.size * 2.2f, paint)
+                paint.color = withAlpha(p.color, 0.95f * fade)
+                c.drawCircle(p.x, p.y, p.size, paint)
+            }
+            11 -> { // мерцающая блёстка
+                val tw = 0.55f + 0.45f * sin(p.age * 18f + p.seed)
+                val r = p.size * 1.8f
+                paint.style = Paint.Style.FILL
+                paint.color = withAlpha(p.color, tw * fade)
+                path.reset()
+                path.moveTo(p.x, p.y - r)
+                path.lineTo(p.x + r * 0.28f, p.y)
+                path.lineTo(p.x, p.y + r)
+                path.lineTo(p.x - r * 0.28f, p.y)
+                path.close()
+                c.drawPath(path, paint)
+                path.reset()
+                path.moveTo(p.x - r, p.y)
+                path.lineTo(p.x, p.y - r * 0.28f)
+                path.lineTo(p.x + r, p.y)
+                path.lineTo(p.x, p.y + r * 0.28f)
+                path.close()
+                c.drawPath(path, paint)
+            }
+            12 -> { // вращающаяся монетка
+                val sx = abs(cos(p.age * 10f + p.seed)).coerceAtLeast(0.12f)
+                val r = p.size
+                paint.style = Paint.Style.FILL
+                paint.color = withAlpha(p.color, fade)
+                c.drawOval(p.x - r * sx, p.y - r, p.x + r * sx, p.y + r, paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1.2f * d
+                paint.color = withAlpha(0xFFB8860B.toInt(), fade)
+                c.drawOval(p.x - r * sx * 0.72f, p.y - r * 0.72f, p.x + r * sx * 0.72f, p.y + r * 0.72f, paint)
+            }
             8 -> { // улетающая буква
                 val e = 1f - (1f - t) * (1f - t)
                 paint.style = Paint.Style.FILL
@@ -992,6 +1094,20 @@ class KeyboardService : InputMethodService() {
     private var soundOn = true
     private var previewOn = true
     private var dblSpace = true
+    private var springPress = 50          // сжатие клавиши при нажатии, 0..100
+    private var springBounce = 50         // «пружинистость» при отпускании, 0..100
+    private var shiftBounceAmt = 50       // прыжок стрелки Shift, 0..100
+    private var animMode = 1              // переходы: 0 выкл, 1 быстрые, 2 плавные
+    private var keyRadius = 8             // скругление клавиш, dp
+    private var keyGapH = 2               // расстояние между клавишами, dp
+    private var letterSize = 26           // размер букв, sp
+    private var panelPct = 50             // прозрачность панели
+    private var blurPct = 35              // сила размытия фона
+    private var glassSpec = 50            // яркость бликов стекла
+    private var glassThick = 50           // толщина стекла (сила преломления)
+    private var fxSize = 50               // размер частиц
+    private var hapStrengthPct = 100      // сила вибрации
+    private var hintsOn = true            // подсказки в углах клавиш
     private var settingsSig = ""
 
     // всплывающее окно для частиц и режим координат всплывающих окон
@@ -1226,7 +1342,7 @@ class KeyboardService : InputMethodService() {
         val w = window?.window ?: return
         updateTheme()
         w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        if (supportsBlur()) w.setBackgroundBlurRadius(if (glassActive()) 140 else 110)
+        if (supportsBlur()) w.setBackgroundBlurRadius(40 + blurPct * 2 + (if (glassActive()) 30 else 0))
         applyNavBar(w)
     }
 
@@ -1256,7 +1372,7 @@ class KeyboardService : InputMethodService() {
         val blur = supportsBlur()
         val white = Color.WHITE
         if (night) {
-            bgColor = if (blur) Color.argb(if (glassActive()) 80 else 110, 18, 18, 20) else Color.parseColor("#1C1C1E")
+            bgColor = if (blur) Color.argb(((if (glassActive()) 80 else 110) * panelFactor()).toInt().coerceIn(0, 255), 18, 18, 20) else Color.parseColor("#1C1C1E")
             keyColor = if (blur) Color.argb(50, 255, 255, 255) else Color.parseColor("#3A3A3C")
             modColor = keyColor
             specialColor = if (blur) Color.argb(32, 255, 255, 255) else Color.parseColor("#2C2C2E")
@@ -1271,7 +1387,7 @@ class KeyboardService : InputMethodService() {
             textColor = white
             previewColor = Color.parseColor("#6E6E72")
         } else {
-            bgColor = if (blur) Color.argb(if (glassActive()) 92 else 120, 236, 238, 242) else Color.parseColor("#D2D5DB")
+            bgColor = if (blur) Color.argb(((if (glassActive()) 92 else 120) * panelFactor()).toInt().coerceIn(0, 255), 236, 238, 242) else Color.parseColor("#D2D5DB")
             keyColor = if (blur) Color.argb(220, 255, 255, 255) else white
             modColor = if (blur) Color.argb(115, 150, 156, 170) else Color.parseColor("#AEB3BE")
             specialColor = if (blur) Color.argb(150, 255, 255, 255) else Color.parseColor("#F1F2F5")
@@ -1326,7 +1442,7 @@ class KeyboardService : InputMethodService() {
         pendingLangDir = 0
         showPage(
             page,
-            animate = (layerChanged && !firstBuild) || langDir != 0,
+            animate = animMode != 0 && ((layerChanged && !firstBuild) || langDir != 0),
             forward = (prevLayer?.ordinal ?: 0) <= layer.ordinal,
             hDir = langDir
         )
@@ -1335,6 +1451,10 @@ class KeyboardService : InputMethodService() {
 
     // Высота ряда: на буквах обычная, на остальных слоях ниже, чтобы окно клавиатуры
     // не меняло высоту при переключении (иначе приложение «дёргается»)
+    private fun ad(ms: Int): Long = (ms * (if (animMode == 2) 1.7f else 1f)).toLong()
+
+    private fun panelFactor(): Float = 0.4f + 1.2f * panelPct / 100f
+
     private fun keyH(): Int = when (heightLevel) { 0 -> 50; 2 -> 62; else -> KEY_H }
 
     private fun rowH(): Int =
@@ -1412,9 +1532,9 @@ class KeyboardService : InputMethodService() {
             page.scaleX = 0.985f
             page.scaleY = 0.985f
             page.animate().alpha(1f).translationX(0f).scaleX(1f).scaleY(1f)
-                .setDuration(180).setInterpolator(DecelerateInterpolator(1.8f)).start()
+                .setDuration(ad(180)).setInterpolator(DecelerateInterpolator(1.8f)).start()
             old.animate().cancel()
-            old.animate().alpha(0f).translationX(-hDir * dp(30).toFloat()).setDuration(130)
+            old.animate().alpha(0f).translationX(-hDir * dp(30).toFloat()).setDuration(ad(130))
                 .withEndAction {
                     if (old !== currentPage && old.parent === host) host.removeView(old)
                 }.start()
@@ -1425,9 +1545,9 @@ class KeyboardService : InputMethodService() {
             page.scaleX = 0.985f
             page.scaleY = 0.985f
             page.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-                .setDuration(150).setInterpolator(DecelerateInterpolator(1.8f)).start()
+                .setDuration(ad(150)).setInterpolator(DecelerateInterpolator(1.8f)).start()
             old.animate().cancel()
-            old.animate().alpha(0f).translationY(-d * dp(6).toFloat()).setDuration(110)
+            old.animate().alpha(0f).translationY(-d * dp(6).toFloat()).setDuration(ad(110))
                 .withEndAction {
                     if (old !== currentPage && old.parent === host) host.removeView(old)
                 }.start()
@@ -1686,10 +1806,10 @@ class KeyboardService : InputMethodService() {
                 }
                 globe.tag = "globe"
                 addView(globe)
-                addView(key(",", 0.9f, Style.LETTER, 26f, true) { type(",") })
+                addView(key(",", 0.9f, Style.LETTER, letterSize.toFloat(), true) { type(",") })
                 addView(spaceKey(3.9f))
                 // Точка; удержание открывает «?» и «!»
-                val dot = key(".", 0.9f, Style.LETTER, 26f, true, alts = listOf("?", "!")) { type(".") }
+                val dot = key(".", 0.9f, Style.LETTER, letterSize.toFloat(), true, alts = listOf("?", "!")) { type(".") }
                 setHint(dot, "?")
                 addView(dot)
                 addView(returnKey(1.95f))
@@ -1718,7 +1838,7 @@ class KeyboardService : InputMethodService() {
         val t = if (shifted) c.uppercaseChar().toString() else c.toString()
         val alts = (if (russian) ruAlts else enAlts)[c].orEmpty()
             .map { if (shifted) it.uppercase() else it }
-        val b = key(t, 1f, Style.LETTER, 26f, true, alts = alts) {
+        val b = key(t, 1f, Style.LETTER, letterSize.toFloat(), true, alts = alts) {
             type(t)
             if (shiftState == 1) {
                 shiftState = 0
@@ -1731,10 +1851,10 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun symbolKey(c: Char, weight: Float) =
-        key(c.toString(), weight, Style.LETTER, 24f, true) { type(c.toString()) }
+        key(c.toString(), weight, Style.LETTER, (letterSize - 2).toFloat(), true) { type(c.toString()) }
 
     private fun setHint(b: IconButton, hint: String?) {
-        b.cornerHint = hint
+        b.cornerHint = if (hintsOn) hint else null
         b.cornerHintColor = Color.argb(
             130, Color.red(textColor), Color.green(textColor), Color.blue(textColor)
         )
@@ -1893,7 +2013,7 @@ class KeyboardService : InputMethodService() {
             Style.ACCENT -> pressedAccent
             Style.PLAIN -> plainPressed
         }
-        val vIn = if (heightDp < 48) 4 else 5
+        val vIn = if (heightDp < 48) keyGapH * 2 else keyGapH * 2 + 1
         background = if (glassActive() && style != Style.PLAIN && Color.alpha(normal) != 0) {
             glassFace(style, vIn)
         } else {
@@ -1964,9 +2084,9 @@ class KeyboardService : InputMethodService() {
     private fun face(color: Int, vIn: Int): InsetDrawable {
         val g = GradientDrawable().apply {
             setColor(color)
-            cornerRadius = dp(8).toFloat()
+            cornerRadius = dp(keyRadius).toFloat()
         }
-        return InsetDrawable(g, dp(2), dp(vIn), dp(2), dp(vIn))
+        return InsetDrawable(g, dp(keyGapH), dp(vIn), dp(keyGapH), dp(vIn))
     }
 
     // ---------- Liquid Glass ----------
@@ -2000,9 +2120,10 @@ class KeyboardService : InputMethodService() {
 
     private fun glassFace(style: Style, vIn: Int): Drawable {
         val glass = LiquidGlassDrawable(
-            glassTint(style), dp(11).toFloat(), dp(9).toFloat(), dp(15).toFloat(), night
+            glassTint(style), dp(keyRadius + 3).toFloat(), dp(9).toFloat(),
+            dp(15).toFloat() * glassThick / 50f, night, -1f, glassSpec / 50f
         )
-        return InsetDrawable(glass, dp(2), dp(vIn), dp(2), dp(vIn))
+        return InsetDrawable(glass, dp(keyGapH), dp(vIn), dp(keyGapH), dp(vIn))
     }
 
     // Подсветка следует за наклоном телефона, как у Apple
@@ -2058,6 +2179,20 @@ class KeyboardService : InputMethodService() {
             soundOn = prefs.getBoolean("sound", true)
             previewOn = prefs.getBoolean("preview", true)
             dblSpace = prefs.getBoolean("dblspace", true)
+            springPress = prefs.getInt("spring_press", 50).coerceIn(0, 100)
+            springBounce = prefs.getInt("spring_bounce", 50).coerceIn(0, 100)
+            shiftBounceAmt = prefs.getInt("shift_bounce", 50).coerceIn(0, 100)
+            animMode = prefs.getInt("anim_mode", 1).coerceIn(0, 2)
+            keyRadius = prefs.getInt("key_radius", 8).coerceIn(2, 16)
+            keyGapH = prefs.getInt("key_gap", 2).coerceIn(1, 4)
+            letterSize = prefs.getInt("letter_size", 26).coerceIn(20, 32)
+            panelPct = prefs.getInt("panel_pct", 50).coerceIn(0, 100)
+            blurPct = prefs.getInt("blur_pct", 35).coerceIn(0, 100)
+            glassSpec = prefs.getInt("glass_spec", 50).coerceIn(0, 100)
+            glassThick = prefs.getInt("glass_thick", 50).coerceIn(0, 100)
+            fxSize = prefs.getInt("fx_size", 50).coerceIn(0, 100)
+            hapStrengthPct = prefs.getInt("hap_strength", 100).coerceIn(20, 100)
+            hintsOn = prefs.getBoolean("hints", true)
         } catch (_: Exception) {
         }
         effects.clear()
@@ -2138,7 +2273,7 @@ class KeyboardService : InputMethodService() {
             root.getLocationOnScreen(rootLoc)
             val screenW = resources.displayMetrics.widthPixels
             val extra = dp(360)
-            val h = root.height + extra
+            val h = root.height + extra + dp(70)
             val sy = rootLoc[1] - extra
             val tag = "$h|$screenW|$sy"
             val existing = fxView
@@ -2166,6 +2301,7 @@ class KeyboardService : InputMethodService() {
         val view = ensureFxView() ?: return
         val loc = IntArray(2)
         v.getLocationOnScreen(loc)
+        view.sizeScale = 0.4f + 1.2f * fxSize / 100f
         view.spawn(
             fxMask, fxPower, fxColor, accentColor,
             loc[0] + v.width / 2f - view.originX,
@@ -2191,24 +2327,29 @@ class KeyboardService : InputMethodService() {
         if (k == 0) return
         pendingBounce = 0
         val btn = currentPage?.findViewWithTag<View>("shift") as? IconButton ?: return
+        val m = shiftBounceAmt / 50f
+        if (m <= 0f) return
         when (k) {
-            1 -> btn.playBounce(7f)
-            2 -> btn.playBounce(11f)
-            else -> btn.playBounce(-3.5f)
+            1 -> btn.playBounce(7f * m)
+            2 -> btn.playBounce(11f * m)
+            else -> btn.playBounce(-3.5f * m)
         }
     }
 
     // Пружинящее нажатие: клавиша слегка сжимается и мягко возвращается с «отскоком»
     private fun pressAnim(v: View) {
+        if (springPress == 0 && springBounce == 0) return
+        val to = 1f - 0.14f * springPress / 100f
         v.animate().cancel()
-        v.animate().scaleX(0.93f).scaleY(0.93f).setDuration(60)
+        v.animate().scaleX(to).scaleY(to).setDuration(60)
             .setInterpolator(DecelerateInterpolator()).start()
     }
 
     private fun releaseAnim(v: View) {
+        if (springPress == 0 && springBounce == 0) return
         v.animate().cancel()
         v.animate().scaleX(1f).scaleY(1f).setDuration(240)
-            .setInterpolator(OvershootInterpolator(3.2f)).start()
+            .setInterpolator(OvershootInterpolator(0.4f + 5.6f * springBounce / 100f)).start()
     }
 
     private fun row() = LinearLayout(this).apply {
@@ -2226,8 +2367,8 @@ class KeyboardService : InputMethodService() {
 
     private fun showPreview(v: View, label: String) {
         try {
-            val vIn = if (v.height < dp(48)) dp(4) else dp(5)
-            val sideIn = dp(2)
+            val vIn = if (v.height < dp(48)) dp(keyGapH * 2) else dp(keyGapH * 2 + 1)
+            val sideIn = dp(keyGapH)
             val keyH = v.height - vIn * 2
             val headH = dp(54)
             val neck = dp(14)
@@ -2256,7 +2397,7 @@ class KeyboardService : InputMethodService() {
                         setTextColor(textColor)
                         background = LiquidGlassDrawable(
                             glassTint(Style.LIGHT), dp(18).toFloat(), dp(12).toFloat(),
-                            dp(26).toFloat(), night, 1f
+                            dp(26).toFloat() * glassThick / 50f, night, 1f, glassSpec / 50f
                         )
                     }
                     lp = PopupWindow(tvl, lensW, lensH, false).apply {
@@ -2313,389 +2454,4 @@ class KeyboardService : InputMethodService() {
             }
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                background = GradientDrawable().apply {
-                    setColor(previewColor)
-                    cornerRadius = dp(12).toFloat()
-                }
-                setPadding(pad, pad, pad, pad)
-                cells.forEach { addView(it) }
-            }
-            val totalW = cw * alts.size + pad * 2
-            val totalH = ch + pad * 2
-            val pw = PopupWindow(box, totalW, totalH, false).apply {
-                isTouchable = false
-                isClippingEnabled = false
-                elevation = dp(6).toFloat()
-            }
-            val loc = IntArray(2)
-            v.getLocationOnScreen(loc)
-            val screenW = resources.displayMetrics.widthPixels
-            val x = (loc[0] + v.width / 2 - totalW / 2).coerceIn(0, screenW - totalW)
-            val y = loc[1] - totalH + dp(6)
-            showAtScreen(pw, x, y)
-            altPopup = pw
-            altCells = cells
-            altLeft = x + pad
-            altCellW = cw
-            highlightAlt(0)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun highlightAlt(index: Int) {
-        altSel = index
-        altCells.forEachIndexed { i, tv ->
-            if (i == index) {
-                tv.background = GradientDrawable().apply {
-                    setColor(accentColor)
-                    cornerRadius = dp(8).toFloat()
-                }
-                tv.setTextColor(Color.WHITE)
-            } else {
-                tv.background = null
-                tv.setTextColor(textColor)
-            }
-        }
-    }
-
-    // v == null: убрать все пузыри; иначе только пузырь этой клавиши
-    private fun hidePreview(v: View? = null) {
-        try {
-            if (v != null) {
-                previews[v]?.dismiss()
-            } else {
-                previews.values.forEach { it.dismiss() }
-                previews.clear()
-                hideAlts()
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun hideAlts() {
-        try { altPopup?.dismiss() } catch (_: Exception) { }
-        altPopup = null
-        altCells = emptyList()
-        altSel = 0
-    }
-
-    // ---------- буфер обмена ----------
-
-    private fun currentClipText(): String? = try {
-        val clip = clipboard.primaryClip
-        if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString() else null
-    } catch (_: Exception) {
-        null
-    }
-
-    // fromListener = true: пользователь скопировал что-то новое.
-    // Удалённую или отредактированную запись не возвращаем при старте клавиатуры.
-    private fun rememberClip(fromListener: Boolean) {
-        val t = currentClipText() ?: return
-        if (t.isBlank()) return
-        if (fromListener) blockedClip = null
-        else if (t == blockedClip) return
-        clipHistory.remove(t)
-        clipHistory.add(0, t)
-        while (clipHistory.size > 20) clipHistory.removeAt(clipHistory.size - 1)
-    }
-
-    private fun toast(ru: String, en: String) {
-        Toast.makeText(this, if (russian) ru else en, Toast.LENGTH_SHORT).show()
-    }
-
-    private fun copySelected(): Boolean {
-        val sel = currentInputConnection?.getSelectedText(0)
-        if (sel == null || sel.isEmpty()) {
-            toast("Сначала выдели текст", "Select some text first")
-            return false
-        }
-        clipboard.setPrimaryClip(ClipData.newPlainText("text", sel))
-        rememberClip(true)
-        if (Build.VERSION.SDK_INT < 33) toast("Скопировано", "Copied")
-        return true
-    }
-
-    private fun cutSelected() {
-        if (copySelected()) currentInputConnection?.commitText("", 1)
-    }
-
-    private fun pasteClip() {
-        val t = currentClipText()
-        if (t.isNullOrEmpty()) toast("Буфер обмена пуст", "Clipboard is empty") else type(t)
-    }
-
-    private fun selectAll() {
-        currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
-    }
-
-    private fun deleteClip(index: Int) {
-        val t = clipHistory.getOrNull(index) ?: return
-        if (t == currentClipText()) blockedClip = t
-        clipHistory.removeAt(index)
-        build()
-    }
-
-    private fun startEdit(index: Int) {
-        val t = clipHistory.getOrNull(index) ?: return
-        editIndex = index
-        editBuf.setLength(0)
-        editBuf.append(t)
-        layer = Layer.LETTERS
-        build()
-    }
-
-    private fun finishEdit(save: Boolean) {
-        val i = editIndex
-        if (save && i in clipHistory.indices) {
-            val old = clipHistory[i]
-            val newText = editBuf.toString()
-            if (old == currentClipText()) blockedClip = old
-            if (newText.isBlank()) clipHistory.removeAt(i) else clipHistory[i] = newText
-        }
-        editIndex = -1
-        editBuf.setLength(0)
-        layer = Layer.CLIP
-        build()
-    }
-
-    private fun refreshEdit() {
-        editView?.text = editBuf.toString().replace("\n", "↵") + "▏"
-    }
-
-    // ---------- действия ----------
-
-    private fun onShift() {
-        val now = System.currentTimeMillis()
-        shiftState = when {
-            shiftState == 0 -> 1
-            now - lastShiftTap < 400 -> 2
-            else -> 0
-        }
-        lastShiftTap = now
-        pendingBounce = when (shiftState) { 1 -> 1; 2 -> 2; else -> 3 }
-        build()
-    }
-
-    // ---------- вибрация (настроена под линейный мотор Poco F5) ----------
-
-    private enum class Hap { LETTER, SPACE, DELETE, RETURN, MODE, POP, TICK }
-
-    // SYSTEM: родной отклик системы Xiaomi; SOFT/GENTLE: свои мягкие импульсы;
-    // CRISP: готовые «щелчки» системы; OFF: без вибрации
-    private enum class HapMode(val label: String) {
-        SYSTEM("Системная"), SOFT("Мягкая"), GENTLE("Нежная"), CRISP("Чёткая"), OFF("Выключена")
-    }
-
-    private var hapMode = HapMode.SOFT
-
-    private val vibrator: Vibrator? by lazy {
-        try {
-            if (Build.VERSION.SDK_INT >= 31) {
-                (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(VIBRATOR_SERVICE) as Vibrator
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-    private val effects = HashMap<Int, VibrationEffect?>()
-
-    private fun hapFor(style: Style): Hap = when (style) {
-        Style.LETTER, Style.PLAIN -> Hap.LETTER
-        Style.ENTER -> Hap.RETURN
-        else -> Hap.MODE
-    }
-
-    // true, если вибрацию обработали (включая «выключено»); false: нужен запасной вариант
-    private fun buzz(kind: Hap): Boolean {
-        if (hapMode == HapMode.OFF) return true
-        val vib = vibrator ?: return false
-        return try {
-            if (!vib.hasVibrator()) return false
-            val key = hapMode.ordinal * 10 + kind.ordinal
-            val effect = effects.getOrPut(key) { makeEffect(hapMode, kind, vib) } ?: return false
-            if (Build.VERSION.SDK_INT >= 33) {
-                // Как системная вибрация при касании: учитывает ползунок силы в настройках
-                vib.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
-            } else {
-                vib.vibrate(effect)
-            }
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun makeEffect(mode: HapMode, kind: Hap, vib: Vibrator): VibrationEffect? {
-        val k = HAPTIC_STRENGTH
-        val mul = when (kind) {
-            Hap.LETTER -> 1.0f
-            Hap.SPACE -> 1.2f    // пробел чуть глубже
-            Hap.DELETE -> 0.8f   // стирание тише
-            Hap.RETURN -> 1.35f  // Enter плотнее
-            Hap.MODE -> 1.1f
-            Hap.POP -> 1.5f      // всплывающий выбор («ё», «?» → «!»)
-            Hap.TICK -> 0.6f     // шаг курсора, повтор стирания
-        }
-
-        // «Чёткая» и «Системная»: готовые эффекты, подобранные производителем под мотор
-        if (mode == HapMode.CRISP || mode == HapMode.SYSTEM) {
-            if (Build.VERSION.SDK_INT >= 29) {
-                val id = when (kind) {
-                    Hap.LETTER, Hap.SPACE, Hap.DELETE, Hap.TICK -> VibrationEffect.EFFECT_TICK
-                    Hap.RETURN, Hap.MODE -> VibrationEffect.EFFECT_CLICK
-                    Hap.POP -> VibrationEffect.EFFECT_HEAVY_CLICK
-                }
-                return VibrationEffect.createPredefined(id)
-            }
-        }
-
-        // «Мягкая» и «Нежная»
-        val soft = mode != HapMode.GENTLE
-        // 1) Мягкий низкочастотный «тик» мотора (Android 11+/12+)
-        if (Build.VERSION.SDK_INT >= 30) {
-            val prim = if (Build.VERSION.SDK_INT >= 31)
-                VibrationEffect.Composition.PRIMITIVE_LOW_TICK
-            else VibrationEffect.Composition.PRIMITIVE_TICK
-            if (vib.areAllPrimitivesSupported(prim)) {
-                val scale = ((if (soft) 0.6f else 0.35f) * mul * k).coerceIn(0.05f, 1f)
-                return VibrationEffect.startComposition().addPrimitive(prim, scale).compose()
-            }
-        }
-        // 2) Импульс с плавным нарастанием и спадом (без резкого «удара»)
-        if (vib.hasAmplitudeControl()) {
-            val peak = ((if (soft) 85 else 48) * mul * k).toInt().coerceIn(1, 255)
-            val long = if (kind == Hap.SPACE || kind == Hap.RETURN || kind == Hap.POP) 3L else 0L
-            return VibrationEffect.createWaveform(
-                longArrayOf(3, 4 + long, 4),
-                intArrayOf((peak * 0.45f).toInt().coerceAtLeast(1), peak, (peak * 0.3f).toInt().coerceAtLeast(1)),
-                -1
-            )
-        }
-        return VibrationEffect.createOneShot(10L, VibrationEffect.DEFAULT_AMPLITUDE)
-    }
-
-    private fun cycleHaptic() {
-        hapMode = when (hapMode) {
-            HapMode.SOFT -> HapMode.GENTLE
-            HapMode.GENTLE -> HapMode.CRISP
-            HapMode.CRISP -> HapMode.SYSTEM
-            HapMode.SYSTEM -> HapMode.OFF
-            HapMode.OFF -> HapMode.SOFT
-        }
-        effects.clear()
-        try { prefs.edit().putInt("hap", hapMode.ordinal).apply() } catch (_: Exception) { }
-        Toast.makeText(this, "Вибрация: " + hapMode.label, Toast.LENGTH_SHORT).show()
-        build()
-        // короткая «проба» нового режима
-        handler.postDelayed({
-            if (hapMode == HapMode.SYSTEM) {
-                @Suppress("DEPRECATION")
-                root.performHapticFeedback(
-                    HapticFeedbackConstants.KEYBOARD_TAP,
-                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-                )
-            } else {
-                buzz(Hap.LETTER)
-            }
-        }, 120)
-    }
-
-    private fun feedback(
-        v: View,
-        fx: Int = AudioManager.FX_KEYPRESS_STANDARD,
-        hap: Hap = Hap.LETTER
-    ) {
-        when (hapMode) {
-            HapMode.OFF -> { }
-            HapMode.SYSTEM -> {
-                @Suppress("DEPRECATION")
-                v.performHapticFeedback(
-                    HapticFeedbackConstants.KEYBOARD_TAP,
-                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-                )
-            }
-            else -> if (!buzz(hap)) {
-                @Suppress("DEPRECATION")
-                v.performHapticFeedback(
-                    HapticFeedbackConstants.KEYBOARD_TAP,
-                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-                )
-            }
-        }
-        if (soundOn) audio.playSoundEffect(fx)
-    }
-
-    // Текст идёт в поле ввода, а в режиме редактирования записи, в её буфер
-    private fun type(text: String) {
-        if (editing) {
-            editBuf.append(text)
-            refreshEdit()
-        } else {
-            currentInputConnection?.commitText(text, 1)
-        }
-    }
-
-    // Двойной пробел после слова ставит точку и пробел
-    private fun typeSpace() {
-        val now = System.currentTimeMillis()
-        if (dblSpace && !editing && now - lastSpaceTime < 500) {
-            val ic = currentInputConnection
-            val before = ic?.getTextBeforeCursor(2, 0)
-            if (ic != null && before != null && before.length == 2 &&
-                before[1] == ' ' && before[0].isLetterOrDigit()
-            ) {
-                ic.deleteSurroundingText(1, 0)
-                ic.commitText(". ", 1)
-                lastSpaceTime = 0L
-                return
-            }
-        }
-        lastSpaceTime = now
-        type(" ")
-    }
-
-    // Проверка, что последним в тексте стоит символ именно этой клавиши
-    // (при печати двумя пальцами рядом может быть уже другая буква)
-    private fun lastCharIs(sym: String): Boolean {
-        if (editing) return editBuf.endsWith(sym)
-        val before = currentInputConnection?.getTextBeforeCursor(sym.length, 0) ?: return false
-        return before.toString() == sym
-    }
-
-    private fun deleteOne() {
-        if (editing) {
-            if (editBuf.isNotEmpty()) editBuf.deleteCharAt(editBuf.length - 1)
-            refreshEdit()
-            return
-        }
-        val ic = currentInputConnection ?: return
-        val sel = ic.getSelectedText(0)
-        if (sel != null && sel.isNotEmpty()) ic.commitText("", 1)
-        else ic.deleteSurroundingText(1, 0)
-    }
-
-    private fun enter() {
-        if (editing) {
-            type("\n")
-            return
-        }
-        val ic = currentInputConnection ?: return
-        val opts = currentInputEditorInfo?.imeOptions ?: 0
-        val action = opts and EditorInfo.IME_MASK_ACTION
-        if ((opts and EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0 &&
-            action != EditorInfo.IME_ACTION_NONE &&
-            action != EditorInfo.IME_ACTION_UNSPECIFIED
-        ) {
-            ic.performEditorAction(action)
-        } else {
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
-        }
-    }
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-}
+                background = GradientDrawable(
