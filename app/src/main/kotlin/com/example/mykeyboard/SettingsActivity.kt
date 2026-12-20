@@ -263,11 +263,12 @@ class MainActivity : Activity() {
         box.orientation = LinearLayout.HORIZONTAL
         box.gravity = Gravity.CENTER_VERTICAL
         box.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18))
-        val g = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            if (ui.dark) intArrayOf(Color.parseColor("#1C1C24"), Color.parseColor("#0F0F14"))
-            else intArrayOf(Color.WHITE, Color.parseColor("#E8EAF2"))
-        )
+        val heroColors: IntArray = if (ui.dark) {
+            intArrayOf(Color.parseColor("#1C1C24"), Color.parseColor("#0F0F14"))
+        } else {
+            intArrayOf(Color.WHITE, Color.parseColor("#E8EAF2"))
+        }
+        val g = GradientDrawable(GradientDrawable.Orientation.TL_BR, heroColors)
         g.cornerRadius = ui.dp(26).toFloat()
         box.background = g
 
@@ -572,10 +573,10 @@ class SettingsActivity : Activity() {
     // Площадка для проверки эффектов
     private fun tester(): View {
         val box = FrameLayout(this)
-        val g = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.parseColor("#5E5CE6"), Color.parseColor("#0A84FF"), Color.parseColor("#64D2FF"))
+        val testColors: IntArray = intArrayOf(
+            Color.parseColor("#5E5CE6"), Color.parseColor("#0A84FF"), Color.parseColor("#64D2FF")
         )
+        val g = GradientDrawable(GradientDrawable.Orientation.TL_BR, testColors)
         g.cornerRadius = ui.dp(24).toFloat()
         box.background = g
         val lp = LinearLayout.LayoutParams(ui.MATCH, ui.dp(150))
