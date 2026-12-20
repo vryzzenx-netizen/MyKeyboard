@@ -14,7 +14,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-      - run: gradle assembleDebug
+      - name: Build
+        run: |
+          gradle assembleDebug --console=plain > build.log 2>&1 || {
+            echo "========== ERRORS =========="
+            grep -E -A2 "^e: |error:|AAPT" build.log | sed -e 's#file:///home/runner/work/[^/]*/[^/]*/##' | head -70
+            echo "============================"
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: keyboard-apk
