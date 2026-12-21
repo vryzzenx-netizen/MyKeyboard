@@ -63,998 +63,6 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
-// ============================================================
-//  Значки (рисуются кодом, отдельные файлы не нужны)
-// ============================================================
-
-internal enum class Ic {
-    COPY, CUT, PASTE, SELECT_ALL, HISTORY, EDIT, TRASH, CHECK, CLOSE, SMILE, GLOBE,
-    SHIFT, SHIFT_ON, CAPS, BACKSPACE, RETURN, SMILE_FILL, SEARCH, VIBRO, GLASS, SETTINGS
-}
-
-internal class IconDrawable(private val kind: Ic, tint: Int, private val inner: Int = Color.TRANSPARENT) : Drawable() {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        strokeWidth = 1.9f
-        this.color = tint
-    }
-    private val path = Path()
-
-    override fun draw(c: Canvas) {
-        val b = bounds
-        if (b.isEmpty) return
-        val s = minOf(b.width(), b.height()) / 24f
-        c.save()
-        c.translate(b.left + (b.width() - 24f * s) / 2f, b.top + (b.height() - 24f * s) / 2f)
-        c.scale(s, s)
-        when (kind) {
-            Ic.COPY -> {
-                c.drawRoundRect(RectF(9f, 9f, 20f, 20f), 2.5f, 2.5f, p)
-                path.reset()
-                path.moveTo(9f, 15f); path.lineTo(6.5f, 15f); path.quadTo(4f, 15f, 4f, 12.5f)
-                path.lineTo(4f, 6.5f); path.quadTo(4f, 4f, 6.5f, 4f); path.lineTo(12.5f, 4f)
-                path.quadTo(15f, 4f, 15f, 6.5f); path.lineTo(15f, 9f)
-                c.drawPath(path, p)
-            }
-            Ic.CUT -> {
-                c.drawCircle(6.5f, 17.5f, 2.8f, p)
-                c.drawCircle(17.5f, 17.5f, 2.8f, p)
-                c.drawLine(8.6f, 15.6f, 17.5f, 4.5f, p)
-                c.drawLine(15.4f, 15.6f, 6.5f, 4.5f, p)
-            }
-            Ic.PASTE -> {
-                c.drawRoundRect(RectF(5f, 5f, 19f, 21f), 3f, 3f, p)
-                c.drawRoundRect(RectF(8.5f, 2.8f, 15.5f, 7.2f), 1.8f, 1.8f, p)
-                c.drawLine(8.5f, 12.5f, 15.5f, 12.5f, p)
-                c.drawLine(8.5f, 16.5f, 13f, 16.5f, p)
-            }
-            Ic.SELECT_ALL -> {
-                p.pathEffect = DashPathEffect(floatArrayOf(3.2f, 2.6f), 0f)
-                c.drawRoundRect(RectF(3.5f, 3.5f, 20.5f, 20.5f), 3f, 3f, p)
-                p.pathEffect = null
-                c.drawLine(8f, 10f, 16f, 10f, p)
-                c.drawLine(8f, 14f, 13.5f, 14f, p)
-            }
-            Ic.HISTORY -> {
-                c.drawCircle(12f, 12f, 8.5f, p)
-                c.drawLine(12f, 7.5f, 12f, 12f, p)
-                c.drawLine(12f, 12f, 15.5f, 14f, p)
-            }
-            Ic.EDIT -> {
-                path.reset()
-                path.moveTo(15f, 5.5f); path.lineTo(18.5f, 9f); path.lineTo(9f, 18.5f)
-                path.lineTo(4.8f, 19.2f); path.lineTo(5.5f, 15f); path.close()
-                c.drawPath(path, p)
-                c.drawLine(12.5f, 8f, 16f, 11.5f, p)
-            }
-            Ic.TRASH -> {
-                c.drawLine(4.5f, 7f, 19.5f, 7f, p)
-                path.reset()
-                path.moveTo(9.5f, 7f); path.lineTo(9.5f, 4.5f); path.lineTo(14.5f, 4.5f); path.lineTo(14.5f, 7f)
-                c.drawPath(path, p)
-                path.reset()
-                path.moveTo(6.5f, 7f); path.lineTo(7.5f, 19f); path.quadTo(7.6f, 20.5f, 9.2f, 20.5f)
-                path.lineTo(14.8f, 20.5f); path.quadTo(16.4f, 20.5f, 16.5f, 19f); path.lineTo(17.5f, 7f)
-                c.drawPath(path, p)
-                c.drawLine(10.5f, 11f, 10.5f, 16.5f, p)
-                c.drawLine(13.5f, 11f, 13.5f, 16.5f, p)
-            }
-            Ic.CHECK -> {
-                path.reset()
-                path.moveTo(5f, 12.5f); path.lineTo(10f, 17.5f); path.lineTo(19f, 7f)
-                c.drawPath(path, p)
-            }
-            Ic.CLOSE -> {
-                c.drawLine(6f, 6f, 18f, 18f, p)
-                c.drawLine(18f, 6f, 6f, 18f, p)
-            }
-            Ic.SMILE -> {
-                c.drawCircle(12f, 12f, 8.5f, p)
-                p.style = Paint.Style.FILL
-                c.drawCircle(9.1f, 10.2f, 1.1f, p)
-                c.drawCircle(14.9f, 10.2f, 1.1f, p)
-                p.style = Paint.Style.STROKE
-                path.reset()
-                path.moveTo(8.3f, 14f); path.quadTo(12f, 18.2f, 15.7f, 14f)
-                c.drawPath(path, p)
-            }
-            Ic.GLOBE -> {
-                c.drawCircle(12f, 12f, 8.5f, p)
-                c.drawLine(3.5f, 12f, 20.5f, 12f, p)
-                c.drawOval(RectF(8f, 3.5f, 16f, 20.5f), p)
-            }
-            Ic.SHIFT, Ic.SHIFT_ON, Ic.CAPS -> {
-                path.reset()
-                path.moveTo(12f, 4.5f); path.lineTo(19.5f, 12.5f); path.lineTo(15.2f, 12.5f)
-                path.lineTo(15.2f, 19f); path.lineTo(8.8f, 19f); path.lineTo(8.8f, 12.5f)
-                path.lineTo(4.5f, 12.5f); path.close()
-                if (kind != Ic.SHIFT) p.style = Paint.Style.FILL_AND_STROKE
-                c.drawPath(path, p)
-                p.style = Paint.Style.STROKE
-                if (kind == Ic.CAPS) c.drawLine(9f, 21.8f, 15f, 21.8f, p)
-            }
-            Ic.BACKSPACE -> {
-                path.reset()
-                path.moveTo(2.8f, 12f); path.lineTo(8.6f, 5.5f); path.lineTo(20.2f, 5.5f)
-                path.lineTo(20.2f, 18.5f); path.lineTo(8.6f, 18.5f); path.close()
-                c.drawPath(path, p)
-                c.drawLine(11.8f, 9.6f, 16.6f, 14.4f, p)
-                c.drawLine(16.6f, 9.6f, 11.8f, 14.4f, p)
-            }
-            Ic.RETURN -> {
-                path.reset()
-                path.moveTo(18.5f, 6f); path.lineTo(18.5f, 13f); path.lineTo(6.5f, 13f)
-                c.drawPath(path, p)
-                path.reset()
-                path.moveTo(10.6f, 8.9f); path.lineTo(6.5f, 13f); path.lineTo(10.6f, 17.1f)
-                c.drawPath(path, p)
-            }
-            Ic.SMILE_FILL -> {
-                p.style = Paint.Style.FILL
-                c.drawCircle(12f, 12f, 10f, p)
-                val old = p.color
-                p.color = inner
-                c.drawCircle(8.6f, 9.4f, 1.3f, p)
-                c.drawCircle(15.4f, 9.4f, 1.3f, p)
-                path.reset()
-                path.moveTo(6.6f, 13f); path.lineTo(17.4f, 13f)
-                path.quadTo(16.5f, 18.4f, 12f, 18.4f); path.quadTo(7.5f, 18.4f, 6.6f, 13f)
-                path.close()
-                c.drawPath(path, p)
-                p.color = old
-                p.style = Paint.Style.STROKE
-            }
-            Ic.SEARCH -> {
-                c.drawCircle(10.5f, 10.5f, 5.8f, p)
-                c.drawLine(14.8f, 14.8f, 19.5f, 19.5f, p)
-            }
-            Ic.SETTINGS -> {
-                c.drawCircle(12f, 12f, 3.2f, p)
-                c.drawCircle(12f, 12f, 7.1f, p)
-                val keep = p.strokeWidth
-                p.strokeWidth = 3.4f
-                for (i in 0 until 8) {
-                    val a = Math.toRadians(i * 45.0)
-                    val cs = Math.cos(a).toFloat()
-                    val sn = Math.sin(a).toFloat()
-                    c.drawLine(12f + cs * 8.2f, 12f + sn * 8.2f, 12f + cs * 9.9f, 12f + sn * 9.9f, p)
-                }
-                p.strokeWidth = keep
-            }
-            Ic.GLASS -> {
-                path.reset()
-                path.moveTo(12f, 3.2f)
-                path.cubicTo(15.5f, 7.2f, 18.5f, 10.5f, 18.5f, 14.3f)
-                path.cubicTo(18.5f, 18f, 15.6f, 20.8f, 12f, 20.8f)
-                path.cubicTo(8.4f, 20.8f, 5.5f, 18f, 5.5f, 14.3f)
-                path.cubicTo(5.5f, 10.5f, 8.5f, 7.2f, 12f, 3.2f)
-                path.close()
-                c.drawPath(path, p)
-                path.reset()
-                path.moveTo(9f, 14.6f); path.quadTo(9f, 17.2f, 11.4f, 18.1f)
-                c.drawPath(path, p)
-            }
-            Ic.VIBRO -> {
-                c.drawRoundRect(RectF(8.2f, 4f, 15.8f, 20f), 2.2f, 2.2f, p)
-                path.reset()
-                path.moveTo(5.4f, 9f); path.quadTo(4.2f, 12f, 5.4f, 15f)
-                path.moveTo(18.6f, 9f); path.quadTo(19.8f, 12f, 18.6f, 15f)
-                path.moveTo(2.8f, 8f); path.quadTo(1.2f, 12f, 2.8f, 16f)
-                path.moveTo(21.2f, 8f); path.quadTo(22.8f, 12f, 21.2f, 16f)
-                c.drawPath(path, p)
-            }
-        }
-        c.restore()
-    }
-
-    override fun setAlpha(alpha: Int) { p.alpha = alpha }
-    override fun setColorFilter(colorFilter: ColorFilter?) { p.colorFilter = colorFilter }
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-}
-
-// Кнопка: может рисовать значок по центру и маленькую подсказку в углу
-internal class IconButton(context: Context) : Button(context) {
-    var icon: Drawable? = null
-    var iconDp: Int = 22
-    var cornerHint: String? = null
-    var cornerHintColor: Int = Color.GRAY
-    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.RIGHT }
-
-    // Анимация значка: подпрыгивание (Shift / Caps Lock)
-    private var iconTy = 0f
-    private var iconSx = 1f
-    private var iconSy = 1f
-    private var bounceAnim: ValueAnimator? = null
-    private var iconRot = 0f
-    private var spinAnim: ValueAnimator? = null
-
-    // Вращение значка (глобус при смене языка)
-    fun playSpin() {
-        spinAnim?.cancel()
-        val a = ValueAnimator.ofFloat(0f, 360f)
-        a.duration = 440L
-        a.interpolator = android.view.animation.DecelerateInterpolator(1.6f)
-        a.addUpdateListener {
-            iconRot = it.animatedValue as Float
-            invalidate()
-        }
-        a.addListener(object : AnimatorListenerAdapter() {
-            override fun onAnimationEnd(animation: Animator) {
-                iconRot = 0f
-                invalidate()
-            }
-        })
-        spinAnim = a
-        a.start()
-    }
-
-    // strengthDp > 0: значок подпрыгивает вверх и затухающими «пружинками» садится на место;
-    // strengthDp < 0: мягко «проседает» вниз и возвращается
-    fun playBounce(strengthDp: Float) {
-        bounceAnim?.cancel()
-        val density = resources.displayMetrics.density
-        val a = ValueAnimator.ofFloat(0f, 1f)
-        a.duration = 480L
-        a.addUpdateListener {
-            val t = it.animatedValue as Float
-            val env = Math.exp((-4.4f * t).toDouble()).toFloat()
-            val w = Math.sin(2.0 * Math.PI * 1.6 * t).toFloat()
-            iconTy = -strengthDp * density * env * w
-            val stretch = 0.14f * env * w * (if (strengthDp >= 0f) 1f else -0.6f)
-            iconSy = 1f + stretch
-            iconSx = 1f - stretch * 0.7f
-            invalidate()
-        }
-        a.addListener(object : AnimatorListenerAdapter() {
-            override fun onAnimationEnd(animation: Animator) {
-                iconTy = 0f
-                iconSx = 1f
-                iconSy = 1f
-                invalidate()
-            }
-        })
-        bounceAnim = a
-        a.start()
-    }
-
-    fun stopBounce() {
-        spinAnim?.cancel()
-        iconRot = 0f
-        bounceAnim?.cancel()
-        iconTy = 0f
-        iconSx = 1f
-        iconSy = 1f
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val density = resources.displayMetrics.density
-        val h = cornerHint
-        if (h != null) {
-            hintPaint.textSize = 10f * density
-            hintPaint.color = cornerHintColor
-            canvas.drawText(h, width - 8f * density, 16f * density, hintPaint)
-        }
-        val d = icon ?: return
-        val s = (iconDp * density).toInt()
-        val l = (width - s) / 2
-        val t = (height - s) / 2
-        canvas.save()
-        canvas.translate(0f, iconTy)
-        canvas.scale(iconSx, iconSy, l + s / 2f, t + s / 2f)
-        canvas.rotate(iconRot, l + s / 2f, t + s / 2f)
-        d.setBounds(l, t, l + s, t + s)
-        d.draw(canvas)
-        canvas.restore()
-    }
-}
-
-// Пузырь над нажатой клавишей, как на айфоне: широкая «голова» и «ножка» по ширине клавиши
-internal class BalloonDrawable(
-    fill: Int,
-    private val keyLeft: Float,
-    private val keyRight: Float,
-    private val headH: Float,
-    private val neck: Float,
-    private val r: Float
-) : Drawable() {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        this.color = fill
-    }
-
-    override fun draw(c: Canvas) {
-        val w = bounds.width().toFloat()
-        val h = bounds.height().toFloat()
-        val head = Path().apply { addRoundRect(RectF(0f, 0f, w, headH), r, r, Path.Direction.CW) }
-        val foot = Path().apply {
-            addRoundRect(RectF(keyLeft, headH - neck, keyRight, h), r * 0.6f, r * 0.6f, Path.Direction.CW)
-        }
-        head.op(foot, Path.Op.UNION)
-        c.drawPath(head, paint)
-    }
-
-    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-}
-
-// Направление света для стекла (меняется по наклону телефона)
-internal object GlassLight {
-    @Volatile
-    var angle: Float = -2.356f // -135°: свет сверху слева
-}
-
-internal object GlassShaderHolder {
-    // Один общий шейдер на все клавиши: компилируется один раз
-    val shader: RuntimeShader? by lazy {
-        try {
-            if (Build.VERSION.SDK_INT >= 33) RuntimeShader(GLASS_AGSL) else null
-        } catch (_: Throwable) {
-            null
-        }
-    }
-}
-
-// Клавиша «жидкое стекло»: рисуется шейдером, нажатие плавно «надувает» стекло
-internal class LiquidGlassDrawable(
-    private val tint: Int,
-    private val radiusPx: Float,
-    private val bezelPx: Float,
-    private val thickPx: Float,
-    private val dark: Boolean,
-    private val fixedPress: Float = -1f,
-    private val specMul: Float = 1f
-) : Drawable() {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rect = RectF()
-    private var press = 0f
-    private var targetPress = 0f
-    private var anim: ValueAnimator? = null
-
-    override fun isStateful(): Boolean = fixedPress < 0f
-
-    override fun onStateChange(state: IntArray): Boolean {
-        if (fixedPress >= 0f) return false
-        val target = if (state.contains(android.R.attr.state_pressed)) 1f else 0f
-        if (target == targetPress) return false
-        targetPress = target
-        anim?.cancel()
-        val a = ValueAnimator.ofFloat(press, target)
-        a.duration = if (target > press) 70L else 280L
-        a.interpolator = android.view.animation.DecelerateInterpolator()
-        a.addUpdateListener {
-            press = it.animatedValue as Float
-            invalidateSelf()
-        }
-        anim = a
-        a.start()
-        return true
-    }
-
-    override fun draw(c: Canvas) {
-        val sh = GlassShaderHolder.shader ?: return
-        val b = bounds
-        if (b.isEmpty) return
-        val w = b.width().toFloat()
-        val h = b.height().toFloat()
-        val m = minOf(w, h)
-        val r = minOf(radiusPx, m / 2f)
-        try {
-            sh.setFloatUniform("uCenter", b.exactCenterX(), b.exactCenterY())
-            sh.setFloatUniform("uSize", w, h)
-            sh.setFloatUniform("uRadius", r)
-            sh.setFloatUniform("uBezel", minOf(bezelPx, 0.34f * m))
-            sh.setFloatUniform("uThick", thickPx)
-            sh.setFloatUniform("uLight", GlassLight.angle)
-            sh.setFloatUniform("uPress", if (fixedPress >= 0f) fixedPress else press)
-            sh.setFloatUniform("uDark", if (dark) 1f else 0f)
-            sh.setFloatUniform(
-                "uTint",
-                Color.red(tint) / 255f, Color.green(tint) / 255f,
-                Color.blue(tint) / 255f, Color.alpha(tint) / 255f
-            )
-            sh.setFloatUniform("uSpec", (if (dark) 1f else 0.8f) * specMul)
-            sh.setFloatUniform("uDisp", 0.06f)
-            sh.setFloatUniform("uEnv", 1f)
-            paint.shader = sh
-            rect.set(b)
-            c.drawRoundRect(rect, r, r, paint)
-        } catch (_: Throwable) {
-            paint.shader = null
-            paint.color = tint
-            rect.set(b)
-            c.drawRoundRect(rect, r, r, paint)
-        }
-    }
-
-    override fun setAlpha(alpha: Int) { }
-    override fun setColorFilter(colorFilter: ColorFilter?) { }
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-}
-
-internal const val GLASS_AGSL = """// Liquid Glass (AGSL, Android 13+).
-// 1. The key rim is a convex "pillow": h(x) = (1 - (1 - x)^4)^(1/4).
-// 2. The normal comes from the distance-field gradient and the profile slope.
-// 3. A vertical ray refracts there by Snell's law (n = 1.5) and shifts inward.
-// 4. R, G and B refract slightly differently (dispersion).
-// 5. Specular rim light from direction uLight, Fresnel at the very edge, and a
-//    weak internal reflection on the opposite side.
-// The app behind the keyboard is not readable by an IME, so the lens refracts a
-// soft studio-light environment; the real backdrop blur is done by the window.
-uniform float2 uCenter;
-uniform float2 uSize;
-uniform float uRadius;
-uniform float uBezel;
-uniform float uThick;
-uniform float uLight;
-uniform float uPress;
-uniform float uDark;
-uniform float4 uTint;
-uniform float uSpec;
-uniform float uDisp;
-uniform float uEnv;
-
-float sdRoundRect(float2 p, float2 b, float r) {
-    float2 q = abs(p) - b + float2(r, r);
-    return min(max(q.x, q.y), 0.0) + length(max(q, float2(0.0, 0.0))) - r;
-}
-
-float shapeDist(float2 p) {
-    return sdRoundRect(p, 0.5 * uSize, uRadius);
-}
-
-float profileH(float x) {
-    float t = 1.0 - x;
-    float t2 = t * t;
-    return pow(max(1.0 - t2 * t2, 0.0001), 0.25);
-}
-
-float profileD(float x) {
-    float t = 1.0 - x;
-    float t2 = t * t;
-    float base = max(1.0 - t2 * t2, 0.0001);
-    return pow(base, -0.75) * t2 * t;
-}
-
-float3 envLight(float2 q) {
-    float2 u = q / uSize.y;
-    float top = smoothstep(-0.65, 0.65, -u.y);
-    float bandArg = (u.y + 0.18) * 3.2;
-    float band = exp(-bandArg * bandArg);
-    float side = 0.5 + 0.5 * sin(u.x * 2.6 + 0.8);
-    float lum = 0.30 + 0.55 * top + 0.35 * band + 0.10 * side;
-    float3 c = float3(lum, lum, lum);
-    c += float3(0.05, 0.02, -0.04) * (side - 0.5);
-    return c;
-}
-
-float4 overLayer(float4 top, float4 bottom) {
-    return top + bottom * (1.0 - top.a);
-}
-
-half4 main(float2 fc) {
-    float2 p = fc - uCenter;
-    float d = shapeDist(p);
-    float cover = clamp(0.5 - d, 0.0, 1.0);
-    if (cover <= 0.0) {
-        return half4(0.0, 0.0, 0.0, 0.0);
-    }
-
-    float depth = max(-d, 0.0);
-    float2 g = float2(
-        shapeDist(p + float2(1.0, 0.0)) - shapeDist(p - float2(1.0, 0.0)),
-        shapeDist(p + float2(0.0, 1.0)) - shapeDist(p - float2(0.0, 1.0)));
-    float gLen = length(g);
-    float2 n = float2(0.0, -1.0);
-    if (gLen > 0.0001) {
-        n = g / gLen;
-    }
-
-    float bezel = max(uBezel * (1.0 + 0.35 * uPress), 1.0);
-    float thick = uThick * (1.0 + 0.55 * uPress);
-    float x = clamp(depth / bezel, 0.0, 1.0);
-    float xs = max(x, 0.02);
-
-    // surface and refraction (Snell's law)
-    float slope = min(profileD(xs), 7.0) * (thick / bezel);
-    float sinT1 = slope / sqrt(1.0 + slope * slope);
-    float sinT2 = sinT1 / 1.5;
-    float cosT2 = sqrt(max(1.0 - sinT2 * sinT2, 0.0));
-    float tanT2 = sinT2 / max(cosT2, 0.0001);
-    float tanDiff = (slope - tanT2) / (1.0 + slope * tanT2);
-    float shift = clamp(profileH(x) * thick * tanDiff, 0.0, bezel * 1.3);
-
-    float3 base = envLight(p);
-    float3 refr = float3(0.0, 0.0, 0.0);
-    refr.r = envLight(p - n * shift * (1.0 - uDisp)).r;
-    refr.g = envLight(p - n * shift).g;
-    refr.b = envLight(p - n * shift * (1.0 + uDisp)).b;
-    float3 delta = (refr - base) * uEnv;
-
-    // glass body: light frost, denser toward the rim
-    float a1 = clamp(uTint.a * (1.0 + 0.9 * (1.0 - x) * (1.0 - x)) * (1.0 + 0.35 * uPress), 0.0, 1.0);
-    float4 outc = float4(uTint.rgb * a1, a1);
-
-    // light and shadow from refraction
-    float lum = dot(delta, float3(0.299, 0.587, 0.114));
-    float3 addC = max(delta, float3(0.0, 0.0, 0.0)) * 0.5;
-    float aLight = max(addC.r, max(addC.g, addC.b));
-    float aDark = clamp(max(-lum, 0.0) * 0.55, 0.0, 0.5);
-    outc = overLayer(float4(0.0, 0.0, 0.0, aDark), outc);
-    outc = overLayer(float4(addC, aLight), outc);
-
-    // rim highlights from direction uLight
-    float2 L = float2(cos(uLight), sin(uLight));
-    float facing = dot(n, L);
-    float rimLine = clamp(1.0 - depth / (1.6 + 0.5 * uPress), 0.0, 1.0);
-    float rimGlow = exp(-depth / (0.40 * bezel));
-    float fres = pow(1.0 - 1.0 / sqrt(1.0 + slope * slope), 2.0);
-    float prim = pow(max(facing, 0.0), 1.6);
-    float opp = pow(max(-facing, 0.0), 2.5) * 0.35;
-    float spec = uSpec * (1.0 + 0.6 * uPress)
-        * ((0.85 * rimLine + 0.45 * rimGlow) * (prim + opp) * (0.55 + 0.45 * fres));
-    spec = clamp(spec, 0.0, 1.0);
-
-    // inner shade on the side away from the light
-    float ring = smoothstep(0.0, 0.5, x) * (1.0 - smoothstep(0.5, 1.0, x));
-    float shade = clamp(ring * max(-facing, 0.0) * (0.20 + 0.12 * uDark), 0.0, 0.45);
-    outc = overLayer(float4(0.0, 0.0, 0.0, shade), outc);
-    outc = overLayer(float4(spec, spec, spec, spec), outc);
-
-    outc = outc * cover;
-    return half4(outc);
-}
-"""
-
-// ======================================================================
-//  Эффекты печатания: частицы, которые вылетают при нажатии клавиш
-// ======================================================================
-internal object Fx {
-    const val SPARKS = 1     // искры
-    const val CONFETTI = 2   // конфетти
-    const val BUBBLES = 4    // пузыри
-    const val RIPPLE = 8     // волна
-    const val STARS = 16     // звёзды
-    const val HEARTS = 32    // сердечки
-    const val EMBERS = 64    // огонь
-    const val GLOW = 128     // неоновое свечение
-    const val GHOST = 256    // улетающая буква
-    const val BEADS = 512    // шарики (сыплются вниз)
-    const val SNOW = 1024    // снег
-    const val GLITTER = 2048 // блёстки
-    const val COINS = 4096   // монетки
-}
-
-internal class ParticleView(context: Context) : View(context) {
-    private class P {
-        var alive = false
-        var kind = 0
-        var x = 0f
-        var y = 0f
-        var vx = 0f
-        var vy = 0f
-        var gy = 0f
-        var age = 0f
-        var life = 1f
-        var size = 1f
-        var rot = 0f
-        var vrot = 0f
-        var color = 0
-        var text: String? = null
-        var wob = 0f
-        var wobSpeed = 0f
-        var seed = 0f
-    }
-
-    // экранные координаты левого верхнего угла (нужны, когда вид стоит во всплывающем окне)
-    var originX = 0f
-    var originY = 0f
-    var sizeScale = 1f
-
-    private val d = resources.displayMetrics.density
-    private val ps = Array(300) { P() }
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val path = Path()
-    private val rnd = java.util.Random()
-    private val hsv = FloatArray(3)
-    private var last = 0L
-
-    private val cGold = intArrayOf(0xFFFFD60A.toInt(), 0xFFFFFFFF.toInt(), 0xFFFF9F0A.toInt())
-    private val cPastel = intArrayOf(0xFF9AD7FF.toInt(), 0xFFFFFFFF.toInt(), 0xFFB28DFF.toInt())
-    private val cStars = intArrayOf(0xFFFFD60A.toInt(), 0xFFFFFFFF.toInt(), 0xFFFF7AD9.toInt())
-    private val cHearts = intArrayOf(0xFFFF375F.toInt(), 0xFFFF6482.toInt(), 0xFFFF2D55.toInt())
-    private val cFire = intArrayOf(0xFFFF9F0A.toInt(), 0xFFFF453A.toInt(), 0xFFFFD60A.toInt())
-    private val cGlow = intArrayOf(0xFF0A84FF.toInt(), 0xFFBF5AF2.toInt(), 0xFF64D2FF.toInt())
-    private val cRing = intArrayOf(0xFFFFFFFF.toInt(), 0xFF64D2FF.toInt())
-    private val cSnow = intArrayOf(0xFFFFFFFF.toInt(), 0xFFDCEBFF.toInt(), 0xFFBFE0FF.toInt())
-    private val cGlitter = intArrayOf(
-        0xFFFFD60A.toInt(), 0xFFFFFFFF.toInt(), 0xFFFF7AD9.toInt(), 0xFF64D2FF.toInt()
-    )
-
-    private fun rainbow(): Int {
-        hsv[0] = rnd.nextFloat() * 360f
-        hsv[1] = 0.8f
-        hsv[2] = 1f
-        return Color.HSVToColor(hsv)
-    }
-
-    // mode: 0 авто (цвета эффекта), 1 белый, 2 радуга, 3 синий
-    private fun pick(mode: Int, accent: Int, auto: IntArray): Int = when (mode) {
-        1 -> Color.WHITE
-        2 -> rainbow()
-        3 -> accent
-        else -> auto[rnd.nextInt(auto.size)]
-    }
-
-    private fun obtain(): P? {
-        for (p in ps) {
-            if (!p.alive) {
-                p.alive = true
-                return p
-            }
-        }
-        return null
-    }
-
-    private fun setup(
-        p: P, kind: Int, x: Float, y: Float, vx: Float, vy: Float, gy: Float,
-        life: Float, size: Float, color: Int
-    ) {
-        p.kind = kind
-        p.x = x
-        p.y = y
-        p.vx = vx
-        p.vy = vy
-        p.gy = gy
-        p.age = 0f
-        p.life = life
-        p.size = size * sizeScale
-        p.color = color
-        p.rot = 0f
-        p.vrot = 0f
-        p.text = null
-        p.wob = 0f
-        p.wobSpeed = 0f
-        p.seed = rnd.nextFloat() * 6.28f
-    }
-
-    fun spawn(mask: Int, power: Int, colorMode: Int, accent: Int, x: Float, y: Float, label: String?) {
-        val k = when (power) { 0 -> 0.65f; 2 -> 1.7f; else -> 1f }
-        val tau = 6.2831853f
-
-        if ((mask and Fx.GLOW) != 0) {
-            val p = obtain()
-            if (p != null) {
-                setup(p, 7, x, y, 0f, 0f, 0f, 0.45f, (46f + 18f * power) * d, pick(colorMode, accent, cGlow))
-            }
-        }
-        if ((mask and Fx.RIPPLE) != 0) {
-            val p1 = obtain()
-            if (p1 != null) {
-                setup(p1, 3, x, y, 0f, 0f, 0f, 0.55f, (52f + 26f * power) * d, pick(colorMode, accent, cRing))
-            }
-            val p2 = obtain()
-            if (p2 != null) {
-                setup(p2, 3, x, y, 0f, 0f, 0f, 0.8f, (80f + 34f * power) * d, pick(colorMode, accent, cRing))
-            }
-        }
-        if ((mask and Fx.SPARKS) != 0) {
-            repeat((10 * k).toInt()) {
-                val p = obtain() ?: return
-                val a = rnd.nextFloat() * tau
-                val sp = (150f + rnd.nextFloat() * 260f) * d
-                setup(
-                    p, 0, x, y, cos(a) * sp, sin(a) * sp, 620f * d,
-                    0.42f + rnd.nextFloat() * 0.4f, (1.6f + rnd.nextFloat() * 1.8f) * d,
-                    pick(colorMode, accent, cGold)
-                )
-            }
-        }
-        if ((mask and Fx.CONFETTI) != 0) {
-            repeat((11 * k).toInt()) {
-                val p = obtain() ?: return
-                val a = -1.5708f + (rnd.nextFloat() - 0.5f) * 2f
-                val sp = (260f + rnd.nextFloat() * 380f) * d
-                val col = if (colorMode == 0) rainbow() else pick(colorMode, accent, cRing)
-                setup(
-                    p, 1, x, y, cos(a) * sp, sin(a) * sp, 1100f * d,
-                    0.9f + rnd.nextFloat() * 0.7f, (3.2f + rnd.nextFloat() * 3f) * d, col
-                )
-                p.vrot = (rnd.nextFloat() - 0.5f) * 1500f
-                p.rot = rnd.nextFloat() * 360f
-            }
-        }
-        if ((mask and Fx.BUBBLES) != 0) {
-            repeat((4 * k).toInt().coerceAtLeast(1)) {
-                val p = obtain() ?: return
-                setup(
-                    p, 2, x + (rnd.nextFloat() - 0.5f) * 20f * d, y,
-                    (rnd.nextFloat() - 0.5f) * 70f * d, -(70f + rnd.nextFloat() * 150f) * d, -40f * d,
-                    1f + rnd.nextFloat() * 0.6f, (5f + rnd.nextFloat() * 8f) * d,
-                    pick(colorMode, accent, cPastel)
-                )
-                p.wob = (10f + rnd.nextFloat() * 18f) * d
-                p.wobSpeed = 4f + rnd.nextFloat() * 4f
-            }
-        }
-        if ((mask and Fx.STARS) != 0) {
-            repeat((3 * k).toInt().coerceAtLeast(1)) {
-                val p = obtain() ?: return
-                val a = rnd.nextFloat() * tau
-                val sp = (110f + rnd.nextFloat() * 170f) * d
-                setup(
-                    p, 4, x, y, cos(a) * sp, sin(a) * sp, 260f * d,
-                    0.75f + rnd.nextFloat() * 0.4f, (5f + rnd.nextFloat() * 5f) * d,
-                    pick(colorMode, accent, cStars)
-                )
-                p.vrot = (rnd.nextFloat() - 0.5f) * 540f
-            }
-        }
-        if ((mask and Fx.HEARTS) != 0) {
-            repeat((3 * k).toInt().coerceAtLeast(1)) {
-                val p = obtain() ?: return
-                setup(
-                    p, 5, x, y, (rnd.nextFloat() - 0.5f) * 60f * d, -(100f + rnd.nextFloat() * 170f) * d,
-                    -20f * d, 1f + rnd.nextFloat() * 0.5f, (6f + rnd.nextFloat() * 6f) * d,
-                    pick(colorMode, accent, cHearts)
-                )
-                p.wob = (8f + rnd.nextFloat() * 14f) * d
-                p.wobSpeed = 3f + rnd.nextFloat() * 3f
-            }
-        }
-        if ((mask and Fx.EMBERS) != 0) {
-            repeat((8 * k).toInt()) {
-                val p = obtain() ?: return
-                setup(
-                    p, 6, x, y, (rnd.nextFloat() - 0.5f) * 110f * d, -(120f + rnd.nextFloat() * 260f) * d,
-                    -60f * d, 0.5f + rnd.nextFloat() * 0.6f, (2f + rnd.nextFloat() * 3f) * d,
-                    pick(colorMode, accent, cFire)
-                )
-            }
-        }
-        if ((mask and Fx.BEADS) != 0) {
-            repeat((7 * k).toInt().coerceAtLeast(1)) {
-                val p = obtain() ?: return
-                val col = if (colorMode == 0) rainbow() else pick(colorMode, accent, cRing)
-                setup(
-                    p, 9, x + (rnd.nextFloat() - 0.5f) * 28f * d, y + 4f * d,
-                    (rnd.nextFloat() - 0.5f) * 90f * d, rnd.nextFloat() * 60f * d, 620f * d,
-                    0.9f + rnd.nextFloat() * 0.6f, (3.5f + rnd.nextFloat() * 3f) * d, col
-                )
-            }
-        }
-        if ((mask and Fx.SNOW) != 0) {
-            repeat((6 * k).toInt().coerceAtLeast(1)) {
-                val p = obtain() ?: return
-                setup(
-                    p, 10, x + (rnd.nextFloat() - 0.5f) * 48f * d, y,
-                    (rnd.nextFloat() - 0.5f) * 36f * d, (20f + rnd.nextFloat() * 40f) * d, 120f * d,
-                    1.6f + rnd.nextFloat() * 0.8f, (2f + rnd.nextFloat() * 2.5f) * d,
-                    pick(colorMode, accent, cSnow)
-                )
-                p.wob = (10f + rnd.nextFloat() * 14f) * d
-                p.wobSpeed = 2f + rnd.nextFloat() * 2f
-            }
-        }
-        if ((mask and Fx.GLITTER) != 0) {
-            repeat((9 * k).toInt().coerceAtLeast(1)) {
-                val p = obtain() ?: return
-                val col = if (colorMode == 0) pick(0, accent, cGlitter) else pick(colorMode, accent, cRing)
-                setup(
-                    p, 11, x + (rnd.nextFloat() - 0.5f) * 44f * d, y,
-                    (rnd.nextFloat() - 0.5f) * 60f * d, rnd.nextFloat() * 40f * d, 260f * d,
-                    1f + rnd.nextFloat() * 0.6f, (2f + rnd.nextFloat() * 2f) * d, col
-                )
-            }
-        }
-        if ((mask and Fx.COINS) != 0) {
-            repeat((4 * k).toInt().coerceAtLeast(1)) {
-                val p = obtain() ?: return
-                setup(
-                    p, 12, x + (rnd.nextFloat() - 0.5f) * 30f * d, y,
-                    (rnd.nextFloat() - 0.5f) * 80f * d, rnd.nextFloat() * 40f * d, 700f * d,
-                    1f + rnd.nextFloat() * 0.4f, (6f + rnd.nextFloat() * 3f) * d,
-                    0xFFFFD60A.toInt()
-                )
-            }
-        }
-        if ((mask and Fx.GHOST) != 0 && !label.isNullOrBlank()) {
-            val p = obtain()
-            if (p != null) {
-                val col = if (colorMode == 0) Color.WHITE else pick(colorMode, accent, cRing)
-                setup(p, 8, x, y, 0f, -150f * d, 0f, 0.65f, 26f * d, col)
-                p.text = label
-            }
-        }
-        invalidate()
-    }
-
-    private fun withAlpha(color: Int, a: Float): Int {
-        val al = (Color.alpha(color) * a.coerceIn(0f, 1f)).toInt()
-        return (color and 0x00FFFFFF) or (al shl 24)
-    }
-
-    override fun onDraw(c: Canvas) {
-        val now = System.nanoTime()
-        var dt = if (last == 0L) 0.016f else (now - last) / 1_000_000_000f
-        last = now
-        if (dt > 0.033f) dt = 0.033f
-        var any = false
-        for (p in ps) {
-            if (!p.alive) continue
-            p.age += dt
-            if (p.age >= p.life) {
-                p.alive = false
-                continue
-            }
-            any = true
-            p.vy += p.gy * dt
-            if (p.kind == 10 && p.vy > 110f * d) p.vy = 110f * d
-            if (p.kind == 1) {
-                p.vx *= (1f - 1.3f * dt)
-                p.vy *= (1f - 0.6f * dt)
-            }
-            p.x += p.vx * dt
-            p.y += p.vy * dt
-            if (p.wob != 0f) p.x += sin(p.age * p.wobSpeed + p.seed) * p.wob * dt
-            p.rot += p.vrot * dt
-            drawOne(c, p)
-        }
-        if (any) postInvalidateOnAnimation() else last = 0L
-    }
-
-    private fun drawOne(c: Canvas, p: P) {
-        val t = p.age / p.life
-        val fade = if (t < 0.65f) 1f else (1f - t) / 0.35f
-        when (p.kind) {
-            0 -> { // искра: короткий штрих по направлению полёта
-                paint.style = Paint.Style.STROKE
-                paint.strokeCap = Paint.Cap.ROUND
-                paint.strokeWidth = p.size
-                paint.color = withAlpha(p.color, 1f - t)
-                c.drawLine(p.x, p.y, p.x - p.vx * 0.035f, p.y - p.vy * 0.035f, paint)
-            }
-            1 -> { // конфетти
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(p.color, fade)
-                c.save()
-                c.translate(p.x, p.y)
-                c.rotate(p.rot)
-                c.drawRect(-p.size, -p.size * 0.6f, p.size, p.size * 0.6f, paint)
-                c.restore()
-            }
-            2 -> { // пузырь с бликом
-                val r = p.size * (0.8f + 0.4f * t)
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(p.color, 0.12f * (1f - t))
-                c.drawCircle(p.x, p.y, r, paint)
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 1.5f * d
-                paint.color = withAlpha(p.color, 0.8f * (1f - t))
-                c.drawCircle(p.x, p.y, r, paint)
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(Color.WHITE, 0.8f * (1f - t))
-                c.drawCircle(p.x - r * 0.35f, p.y - r * 0.35f, r * 0.16f, paint)
-            }
-            3 -> { // расходящаяся волна
-                val e = 1f - (1f - t) * (1f - t)
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = (3f * (1f - t) + 1f) * d
-                paint.color = withAlpha(p.color, 0.85f * (1f - t))
-                c.drawCircle(p.x, p.y, p.size * e, paint)
-            }
-            4 -> { // звезда
-                val outer = p.size * (1f - t * 0.3f)
-                val inner = outer * 0.45f
-                path.reset()
-                for (i in 0 until 10) {
-                    val r = if (i % 2 == 0) outer else inner
-                    val a = Math.toRadians((p.rot + i * 36f - 90f).toDouble()).toFloat()
-                    val px = p.x + cos(a) * r
-                    val py = p.y + sin(a) * r
-                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
-                }
-                path.close()
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(p.color, fade)
-                c.drawPath(path, paint)
-            }
-            5 -> { // сердечко
-                val s = p.size * (0.8f + 0.4f * minOf(t * 3f, 1f))
-                path.reset()
-                path.moveTo(0f, s * 0.9f)
-                path.cubicTo(-s * 1.3f, s * 0.1f, -s * 0.9f, -s * 0.9f, 0f, -s * 0.35f)
-                path.cubicTo(s * 0.9f, -s * 0.9f, s * 1.3f, s * 0.1f, 0f, s * 0.9f)
-                path.close()
-                c.save()
-                c.translate(p.x, p.y)
-                c.rotate(sin(p.age * 3f + p.seed) * 12f)
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(p.color, fade)
-                c.drawPath(path, paint)
-                c.restore()
-            }
-            6 -> { // уголёк со свечением
-                val r = p.size * (1f - t * 0.7f)
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(p.color, 0.25f * (1f - t))
-                c.drawCircle(p.x, p.y, r * 2.4f, paint)
-                paint.color = withAlpha(p.color, 1f - t)
-                c.drawCircle(p.x, p.y, r, paint)
-            }
-            7 -> { // неоновая вспышка
-                val e = 1f - (1f - t) * (1f - t)
-                val radius = p.size * (0.4f + 0.8f * e)
-                paint.style = Paint.Style.FILL
-                for (i in 0 until 3) {
-                    paint.color = withAlpha(p.color, (0.22f + 0.14f * i) * (1f - t))
-                    c.drawCircle(p.x, p.y, radius * (1f - i * 0.25f), paint)
-                }
-            }
-            9 -> { // шарик с бликом
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(p.color, fade)
-                c.drawCircle(p.x, p.y, p.size, paint)
-                paint.color = withAlpha(Color.WHITE, 0.55f * fade)
-                c.drawCircle(p.x - p.size * 0.3f, p.y - p.size * 0.3f, p.size * 0.28f, paint)
-            }
-            10 -> { // снежинка
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(p.color, 0.18f * fade)
-                c.drawCircle(p.x, p.y, p.size * 2.2f, paint)
-                paint.color = withAlpha(p.color, 0.95f * fade)
-                c.drawCircle(p.x, p.y, p.size, paint)
-            }
-            11 -> { // мерцающая блёстка
-                val tw = 0.55f + 0.45f * sin(p.age * 18f + p.seed)
-                val r = p.size * 1.8f
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(p.color, tw * fade)
-                path.reset()
-                path.moveTo(p.x, p.y - r)
-                path.lineTo(p.x + r * 0.28f, p.y)
-                path.lineTo(p.x, p.y + r)
-                path.lineTo(p.x - r * 0.28f, p.y)
-                path.close()
-                c.drawPath(path, paint)
-                path.reset()
-                path.moveTo(p.x - r, p.y)
-                path.lineTo(p.x, p.y - r * 0.28f)
-                path.lineTo(p.x + r, p.y)
-                path.lineTo(p.x, p.y + r * 0.28f)
-                path.close()
-                c.drawPath(path, paint)
-            }
-            12 -> { // вращающаяся монетка
-                val sx = abs(cos(p.age * 10f + p.seed)).coerceAtLeast(0.12f)
-                val r = p.size
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(p.color, fade)
-                c.drawOval(p.x - r * sx, p.y - r, p.x + r * sx, p.y + r, paint)
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 1.2f * d
-                paint.color = withAlpha(0xFFB8860B.toInt(), fade)
-                c.drawOval(p.x - r * sx * 0.72f, p.y - r * 0.72f, p.x + r * sx * 0.72f, p.y + r * 0.72f, paint)
-            }
-            8 -> { // улетающая буква
-                val e = 1f - (1f - t) * (1f - t)
-                paint.style = Paint.Style.FILL
-                paint.textAlign = Paint.Align.CENTER
-                paint.textSize = p.size * (1f + 0.9f * e)
-                paint.color = withAlpha(p.color, 0.9f * (1f - t))
-                c.drawText(p.text ?: "", p.x, p.y, paint)
-                paint.textAlign = Paint.Align.LEFT
-            }
-        }
-    }
-}
-
 internal class EmojiCat(val icon: String, val items: List<String>)
 
 // ============================================================
@@ -2454,4 +1462,389 @@ class KeyboardService : InputMethodService() {
             }
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                background = GradientDrawable(
+                background = GradientDrawable().apply {
+                    setColor(previewColor)
+                    cornerRadius = dp(12).toFloat()
+                }
+                setPadding(pad, pad, pad, pad)
+                cells.forEach { addView(it) }
+            }
+            val totalW = cw * alts.size + pad * 2
+            val totalH = ch + pad * 2
+            val pw = PopupWindow(box, totalW, totalH, false).apply {
+                isTouchable = false
+                isClippingEnabled = false
+                elevation = dp(6).toFloat()
+            }
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            val screenW = resources.displayMetrics.widthPixels
+            val x = (loc[0] + v.width / 2 - totalW / 2).coerceIn(0, screenW - totalW)
+            val y = loc[1] - totalH + dp(6)
+            showAtScreen(pw, x, y)
+            altPopup = pw
+            altCells = cells
+            altLeft = x + pad
+            altCellW = cw
+            highlightAlt(0)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun highlightAlt(index: Int) {
+        altSel = index
+        altCells.forEachIndexed { i, tv ->
+            if (i == index) {
+                tv.background = GradientDrawable().apply {
+                    setColor(accentColor)
+                    cornerRadius = dp(8).toFloat()
+                }
+                tv.setTextColor(Color.WHITE)
+            } else {
+                tv.background = null
+                tv.setTextColor(textColor)
+            }
+        }
+    }
+
+    // v == null: убрать все пузыри; иначе только пузырь этой клавиши
+    private fun hidePreview(v: View? = null) {
+        try {
+            if (v != null) {
+                previews[v]?.dismiss()
+            } else {
+                previews.values.forEach { it.dismiss() }
+                previews.clear()
+                hideAlts()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hideAlts() {
+        try { altPopup?.dismiss() } catch (_: Exception) { }
+        altPopup = null
+        altCells = emptyList()
+        altSel = 0
+    }
+
+    // ---------- буфер обмена ----------
+
+    private fun currentClipText(): String? = try {
+        val clip = clipboard.primaryClip
+        if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString() else null
+    } catch (_: Exception) {
+        null
+    }
+
+    // fromListener = true: пользователь скопировал что-то новое.
+    // Удалённую или отредактированную запись не возвращаем при старте клавиатуры.
+    private fun rememberClip(fromListener: Boolean) {
+        val t = currentClipText() ?: return
+        if (t.isBlank()) return
+        if (fromListener) blockedClip = null
+        else if (t == blockedClip) return
+        clipHistory.remove(t)
+        clipHistory.add(0, t)
+        while (clipHistory.size > 20) clipHistory.removeAt(clipHistory.size - 1)
+    }
+
+    private fun toast(ru: String, en: String) {
+        Toast.makeText(this, if (russian) ru else en, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copySelected(): Boolean {
+        val sel = currentInputConnection?.getSelectedText(0)
+        if (sel == null || sel.isEmpty()) {
+            toast("Сначала выдели текст", "Select some text first")
+            return false
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("text", sel))
+        rememberClip(true)
+        if (Build.VERSION.SDK_INT < 33) toast("Скопировано", "Copied")
+        return true
+    }
+
+    private fun cutSelected() {
+        if (copySelected()) currentInputConnection?.commitText("", 1)
+    }
+
+    private fun pasteClip() {
+        val t = currentClipText()
+        if (t.isNullOrEmpty()) toast("Буфер обмена пуст", "Clipboard is empty") else type(t)
+    }
+
+    private fun selectAll() {
+        currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+    }
+
+    private fun deleteClip(index: Int) {
+        val t = clipHistory.getOrNull(index) ?: return
+        if (t == currentClipText()) blockedClip = t
+        clipHistory.removeAt(index)
+        build()
+    }
+
+    private fun startEdit(index: Int) {
+        val t = clipHistory.getOrNull(index) ?: return
+        editIndex = index
+        editBuf.setLength(0)
+        editBuf.append(t)
+        layer = Layer.LETTERS
+        build()
+    }
+
+    private fun finishEdit(save: Boolean) {
+        val i = editIndex
+        if (save && i in clipHistory.indices) {
+            val old = clipHistory[i]
+            val newText = editBuf.toString()
+            if (old == currentClipText()) blockedClip = old
+            if (newText.isBlank()) clipHistory.removeAt(i) else clipHistory[i] = newText
+        }
+        editIndex = -1
+        editBuf.setLength(0)
+        layer = Layer.CLIP
+        build()
+    }
+
+    private fun refreshEdit() {
+        editView?.text = editBuf.toString().replace("\n", "↵") + "▏"
+    }
+
+    // ---------- действия ----------
+
+    private fun onShift() {
+        val now = System.currentTimeMillis()
+        shiftState = when {
+            shiftState == 0 -> 1
+            now - lastShiftTap < 400 -> 2
+            else -> 0
+        }
+        lastShiftTap = now
+        pendingBounce = when (shiftState) { 1 -> 1; 2 -> 2; else -> 3 }
+        build()
+    }
+
+    // ---------- вибрация (настроена под линейный мотор Poco F5) ----------
+
+    private enum class Hap { LETTER, SPACE, DELETE, RETURN, MODE, POP, TICK }
+
+    // SYSTEM: родной отклик системы Xiaomi; SOFT/GENTLE: свои мягкие импульсы;
+    // CRISP: готовые «щелчки» системы; OFF: без вибрации
+    private enum class HapMode(val label: String) {
+        SYSTEM("Системная"), SOFT("Мягкая"), GENTLE("Нежная"), CRISP("Чёткая"), OFF("Выключена")
+    }
+
+    private var hapMode = HapMode.SOFT
+
+    private val vibrator: Vibrator? by lazy {
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(VIBRATOR_SERVICE) as Vibrator
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+    private val effects = HashMap<Int, VibrationEffect?>()
+
+    private fun hapFor(style: Style): Hap = when (style) {
+        Style.LETTER, Style.PLAIN -> Hap.LETTER
+        Style.ENTER -> Hap.RETURN
+        else -> Hap.MODE
+    }
+
+    // true, если вибрацию обработали (включая «выключено»); false: нужен запасной вариант
+    private fun buzz(kind: Hap): Boolean {
+        if (hapMode == HapMode.OFF) return true
+        val vib = vibrator ?: return false
+        return try {
+            if (!vib.hasVibrator()) return false
+            val key = hapMode.ordinal * 10 + kind.ordinal
+            val effect = effects.getOrPut(key) { makeEffect(hapMode, kind, vib) } ?: return false
+            if (Build.VERSION.SDK_INT >= 33) {
+                // Как системная вибрация при касании: учитывает ползунок силы в настройках
+                vib.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+            } else {
+                vib.vibrate(effect)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun makeEffect(mode: HapMode, kind: Hap, vib: Vibrator): VibrationEffect? {
+        val k = hapStrengthPct / 100f
+        val mul = when (kind) {
+            Hap.LETTER -> 1.0f
+            Hap.SPACE -> 1.2f    // пробел чуть глубже
+            Hap.DELETE -> 0.8f   // стирание тише
+            Hap.RETURN -> 1.35f  // Enter плотнее
+            Hap.MODE -> 1.1f
+            Hap.POP -> 1.5f      // всплывающий выбор («ё», «?» → «!»)
+            Hap.TICK -> 0.6f     // шаг курсора, повтор стирания
+        }
+
+        // «Чёткая» и «Системная»: готовые эффекты, подобранные производителем под мотор
+        if (mode == HapMode.CRISP || mode == HapMode.SYSTEM) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val id = when (kind) {
+                    Hap.LETTER, Hap.SPACE, Hap.DELETE, Hap.TICK -> VibrationEffect.EFFECT_TICK
+                    Hap.RETURN, Hap.MODE -> VibrationEffect.EFFECT_CLICK
+                    Hap.POP -> VibrationEffect.EFFECT_HEAVY_CLICK
+                }
+                return VibrationEffect.createPredefined(id)
+            }
+        }
+
+        // «Мягкая» и «Нежная»
+        val soft = mode != HapMode.GENTLE
+        // 1) Мягкий низкочастотный «тик» мотора (Android 11+/12+)
+        if (Build.VERSION.SDK_INT >= 30) {
+            val prim = if (Build.VERSION.SDK_INT >= 31)
+                VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+            else VibrationEffect.Composition.PRIMITIVE_TICK
+            if (vib.areAllPrimitivesSupported(prim)) {
+                val scale = ((if (soft) 0.6f else 0.35f) * mul * k).coerceIn(0.05f, 1f)
+                return VibrationEffect.startComposition().addPrimitive(prim, scale).compose()
+            }
+        }
+        // 2) Импульс с плавным нарастанием и спадом (без резкого «удара»)
+        if (vib.hasAmplitudeControl()) {
+            val peak = ((if (soft) 85 else 48) * mul * k).toInt().coerceIn(1, 255)
+            val long = if (kind == Hap.SPACE || kind == Hap.RETURN || kind == Hap.POP) 3L else 0L
+            return VibrationEffect.createWaveform(
+                longArrayOf(3, 4 + long, 4),
+                intArrayOf((peak * 0.45f).toInt().coerceAtLeast(1), peak, (peak * 0.3f).toInt().coerceAtLeast(1)),
+                -1
+            )
+        }
+        return VibrationEffect.createOneShot(10L, VibrationEffect.DEFAULT_AMPLITUDE)
+    }
+
+    private fun cycleHaptic() {
+        hapMode = when (hapMode) {
+            HapMode.SOFT -> HapMode.GENTLE
+            HapMode.GENTLE -> HapMode.CRISP
+            HapMode.CRISP -> HapMode.SYSTEM
+            HapMode.SYSTEM -> HapMode.OFF
+            HapMode.OFF -> HapMode.SOFT
+        }
+        effects.clear()
+        try { prefs.edit().putInt("hap", hapMode.ordinal).apply() } catch (_: Exception) { }
+        Toast.makeText(this, "Вибрация: " + hapMode.label, Toast.LENGTH_SHORT).show()
+        build()
+        // короткая «проба» нового режима
+        handler.postDelayed({
+            if (hapMode == HapMode.SYSTEM) {
+                @Suppress("DEPRECATION")
+                root.performHapticFeedback(
+                    HapticFeedbackConstants.KEYBOARD_TAP,
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                )
+            } else {
+                buzz(Hap.LETTER)
+            }
+        }, 120)
+    }
+
+    private fun feedback(
+        v: View,
+        fx: Int = AudioManager.FX_KEYPRESS_STANDARD,
+        hap: Hap = Hap.LETTER
+    ) {
+        when (hapMode) {
+            HapMode.OFF -> { }
+            HapMode.SYSTEM -> {
+                @Suppress("DEPRECATION")
+                v.performHapticFeedback(
+                    HapticFeedbackConstants.KEYBOARD_TAP,
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                )
+            }
+            else -> if (!buzz(hap)) {
+                @Suppress("DEPRECATION")
+                v.performHapticFeedback(
+                    HapticFeedbackConstants.KEYBOARD_TAP,
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                )
+            }
+        }
+        if (soundOn) audio.playSoundEffect(fx)
+    }
+
+    // Текст идёт в поле ввода, а в режиме редактирования записи, в её буфер
+    private fun type(text: String) {
+        if (editing) {
+            editBuf.append(text)
+            refreshEdit()
+        } else {
+            currentInputConnection?.commitText(text, 1)
+        }
+    }
+
+    // Двойной пробел после слова ставит точку и пробел
+    private fun typeSpace() {
+        val now = System.currentTimeMillis()
+        if (dblSpace && !editing && now - lastSpaceTime < 500) {
+            val ic = currentInputConnection
+            val before = ic?.getTextBeforeCursor(2, 0)
+            if (ic != null && before != null && before.length == 2 &&
+                before[1] == ' ' && before[0].isLetterOrDigit()
+            ) {
+                ic.deleteSurroundingText(1, 0)
+                ic.commitText(". ", 1)
+                lastSpaceTime = 0L
+                return
+            }
+        }
+        lastSpaceTime = now
+        type(" ")
+    }
+
+    // Проверка, что последним в тексте стоит символ именно этой клавиши
+    // (при печати двумя пальцами рядом может быть уже другая буква)
+    private fun lastCharIs(sym: String): Boolean {
+        if (editing) return editBuf.endsWith(sym)
+        val before = currentInputConnection?.getTextBeforeCursor(sym.length, 0) ?: return false
+        return before.toString() == sym
+    }
+
+    private fun deleteOne() {
+        if (editing) {
+            if (editBuf.isNotEmpty()) editBuf.deleteCharAt(editBuf.length - 1)
+            refreshEdit()
+            return
+        }
+        val ic = currentInputConnection ?: return
+        val sel = ic.getSelectedText(0)
+        if (sel != null && sel.isNotEmpty()) ic.commitText("", 1)
+        else ic.deleteSurroundingText(1, 0)
+    }
+
+    private fun enter() {
+        if (editing) {
+            type("\n")
+            return
+        }
+        val ic = currentInputConnection ?: return
+        val opts = currentInputEditorInfo?.imeOptions ?: 0
+        val action = opts and EditorInfo.IME_MASK_ACTION
+        if ((opts and EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0 &&
+            action != EditorInfo.IME_ACTION_NONE &&
+            action != EditorInfo.IME_ACTION_UNSPECIFIED
+        ) {
+            ic.performEditorAction(action)
+        } else {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+}
