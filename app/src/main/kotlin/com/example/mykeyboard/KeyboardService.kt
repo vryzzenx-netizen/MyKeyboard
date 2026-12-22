@@ -116,6 +116,7 @@ class KeyboardService : InputMethodService() {
     private var fxSize = 50               // размер частиц
     private var hapStrengthPct = 100      // сила вибрации
     private var hintsOn = true            // подсказки в углах клавиш
+    private var glassStyle = 0            // 0 обычное стекло, 1 алмаз
     private var settingsSig = ""
 
     // всплывающее окно для частиц и режим координат всплывающих окон
@@ -413,8 +414,13 @@ class KeyboardService : InputMethodService() {
     }
 
     // Панель клавиатуры с большими скруглёнными верхними углами, как в iOS
-    private fun panelBg(): GradientDrawable {
+    private fun panelBg(): Drawable {
         val r = dp(24).toFloat()
+        if (diamondActive()) {
+            return DiamondPanelDrawable(
+                bgColor, r, dp(54).toFloat(), dp(14).toFloat(), night, glassSpec / 50f
+            )
+        }
         return GradientDrawable().apply {
             setColor(bgColor)
             cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
@@ -432,7 +438,7 @@ class KeyboardService : InputMethodService() {
         activeLongs.clear()
         hidePreview()
         updateTheme()
-        val sig = "$night|$bgColor|$keyColor|$textColor|$modColor"
+        val sig = "$night|$bgColor|$keyColor|$textColor|$modColor|$glassStyle|${diamondActive()}"
         if (sig != themeSig) {
             themeSig = sig
             pageCache.clear()
@@ -474,7 +480,7 @@ class KeyboardService : InputMethodService() {
         if (layer == Layer.EMOJI && emojiCat == 0) return null
         val search = ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION) ==
             EditorInfo.IME_ACTION_SEARCH
-        return "$layer|$russian|$shiftState|$emojiCat|$search|$hapMode|${glassActive()}|$heightLevel"
+        return "$layer|$russian|$shiftState|$emojiCat|$search|$hapMode|${glassActive()}|$glassStyle|$heightLevel"
     }
 
     private fun makePage(): LinearLayout {
@@ -1126,7 +1132,19 @@ class KeyboardService : InputMethodService() {
         return Color.argb(a, c[0], c[1], c[2])
     }
 
+    // Стиль «Алмаз» включён и его шейдеры собрались
+    private fun diamondActive(): Boolean =
+        glassActive() && glassStyle == 1 &&
+            DiamondShaders.key != null && DiamondShaders.panel != null
+
     private fun glassFace(style: Style, vIn: Int): Drawable {
+        if (diamondActive()) {
+            val dm = DiamondKeyDrawable(
+                glassTint(style), dp(keyRadius + 3).toFloat(), dp(9).toFloat(),
+                dp(15).toFloat() * glassThick / 50f, night, -1f, glassSpec / 50f
+            )
+            return InsetDrawable(dm, dp(keyGapH), dp(vIn), dp(keyGapH), dp(vIn))
+        }
         val glass = LiquidGlassDrawable(
             glassTint(style), dp(keyRadius + 3).toFloat(), dp(9).toFloat(),
             dp(15).toFloat() * glassThick / 50f, night, -1f, glassSpec / 50f
@@ -1144,6 +1162,7 @@ class KeyboardService : InputMethodService() {
             if (abs(next - cur) > 0.004f) {
                 GlassLight.angle = next
                 currentPage?.let { invalidateGlass(it) }
+                if (glassStyle == 1 && ::root.isInitialized) root.invalidate()
             }
         }
 
@@ -1201,6 +1220,7 @@ class KeyboardService : InputMethodService() {
             fxSize = prefs.getInt("fx_size", 50).coerceIn(0, 100)
             hapStrengthPct = prefs.getInt("hap_strength", 100).coerceIn(20, 100)
             hintsOn = prefs.getBoolean("hints", true)
+            glassStyle = prefs.getInt("glass_style", 0).coerceIn(0, 1)
         } catch (_: Exception) {
         }
         effects.clear()
@@ -1403,10 +1423,17 @@ class KeyboardService : InputMethodService() {
                         includeFontPadding = false
                         gravity = Gravity.CENTER
                         setTextColor(textColor)
-                        background = LiquidGlassDrawable(
-                            glassTint(Style.LIGHT), dp(18).toFloat(), dp(12).toFloat(),
-                            dp(26).toFloat() * glassThick / 50f, night, 1f, glassSpec / 50f
-                        )
+                        background = if (diamondActive()) {
+                            DiamondKeyDrawable(
+                                glassTint(Style.LIGHT), dp(18).toFloat(), dp(12).toFloat(),
+                                dp(26).toFloat() * glassThick / 50f, night, 1f, glassSpec / 50f
+                            )
+                        } else {
+                            LiquidGlassDrawable(
+                                glassTint(Style.LIGHT), dp(18).toFloat(), dp(12).toFloat(),
+                                dp(26).toFloat() * glassThick / 50f, night, 1f, glassSpec / 50f
+                            )
+                        }
                     }
                     lp = PopupWindow(tvl, lensW, lensH, false).apply {
                         isTouchable = false
