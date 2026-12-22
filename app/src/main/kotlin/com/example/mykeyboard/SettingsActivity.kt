@@ -462,6 +462,7 @@ class SettingsActivity : Activity() {
                 "Стеклянные клавиши с преломлением и бликами. Нужен Android 13 или новее",
                 prefs.getBoolean("glass", true)
             ) { on, _ -> prefs.edit().putBoolean("glass", on).apply() },
+            segRow("Стиль стекла", listOf("Liquid Glass", "Алмаз"), "glass_style", 0, false, null),
             sliderRow("Яркость бликов", "Блики на кромке стекла", "glass_spec", 50, 0, 100, "%"),
             sliderRow("Толщина стекла", "Сила преломления у края", "glass_thick", 50, 0, 100, "%"),
             segRow("Тема", listOf("Авто", "Светлая", "Тёмная"), "theme", 0, false) { render() },
