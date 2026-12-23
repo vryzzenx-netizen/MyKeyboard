@@ -1365,11 +1365,19 @@ class KeyboardService : InputMethodService() {
     }
 
     // Пружинящее нажатие: клавиша слегка сжимается и мягко возвращается с «отскоком»
+    // У широких клавиш (пробел, Enter) сжатие и отскок по ширине уменьшаем,
+    // чтобы при пружинении они не заезжали на соседние клавиши
+    private fun xScale(v: View, s: Float): Float {
+        val w = v.width.toFloat()
+        val ref = dp(40).toFloat()
+        return if (w <= ref) s else 1f - (1f - s) * (ref / w)
+    }
+
     private fun pressAnim(v: View) {
         if (springPress == 0 && springBounce == 0) return
         val to = 1f - 0.14f * springPress / 100f
         v.animate().cancel()
-        v.animate().scaleX(to).scaleY(to).setDuration(60)
+        v.animate().scaleX(xScale(v, to)).scaleY(to).setDuration(60)
             .setInterpolator(DecelerateInterpolator()).start()
     }
 
