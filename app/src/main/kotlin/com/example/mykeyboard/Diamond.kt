@@ -64,18 +64,17 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 // ======================================================================
-//  Стиль «Алмаз»: огранка, преломление с дисперсией, «огонь» и блики.
-//  Применяется ко всей клавиатуре: и к клавишам, и к самой панели.
+//  Стиль «Алмаз»: огранка, преломление с дисперсией и блики, для всей клавиатуры.
 //
-//  По каким формулам это сделано (открытые реализации Liquid Glass и алмаза):
-//   - закон Снеллиуса, refract(I, N, 1/n); показатель алмаза n = 2.42,
-//     разброс красный-фиолетовый около 0.044: «огонь» получается, если
-//     на выходе луч преломить с тремя чуть разными n (по цвету)
-//   - полное внутреннее отражение: критический угол asin(1/n) около 24 градусов,
-//     поэтому внутри камня свет почти не выходит и «играет»
-//   - отражение Френеля по Шлику: F = f0 + (1 - f0) * (1 - cos)^5, f0 = ((n-1)/(n+1))^2
-//   - радужная таблица «спектра» (приём из презентации GDC 2004 Rendering a Diamond)
-//   - блики Блинна-Фонга, блики следуют за наклоном телефона
+//  Как это устроено:
+//   - Фон клавиатуры это кристалл из плоских граней (диаграмма Вороного).
+//     Яркость этого кристалла считает одна функция backdrop().
+//   - Каждая клавиша смотрит на этот кристалл «сквозь» свою огранку: на гранях
+//     кромки луч преломляется по закону Снеллиуса (refract, n алмаза = 2.42),
+//     для красного, зелёного и синего канала n чуть разный (дисперсия),
+//     поэтому края граней получают тонкую цветную кайму.
+//   - Грани освещены с направления uLight (следует за наклоном телефона), на гранях,
+//     которые смотрят на свет, вспыхивают блики по Блинну-Фонгу.
 // ======================================================================
 internal const val DIAMOND_COMMON = """// Shared helpers (ASCII only: SkSL can reject other characters)
 float sdRoundRect(float2 p, float2 b, float r) {
@@ -95,144 +94,9 @@ float3 spectrum(float t) {
     return float3(0.5, 0.5, 0.5) + 0.5 * cos(6.2831853 * ph);
 }
 
-// Schlick approximation of Fresnel reflectance
-float fresnelSchlick(float cosT, float f0) {
-    float m = clamp(1.0 - cosT, 0.0, 1.0);
-    float m2 = m * m;
-    return f0 + (1.0 - f0) * m2 * m2 * m;
-}
-
 float4 overLayer(float4 top, float4 bottom) {
     return top + bottom * (1.0 - top.a);
 }
-"""
-
-internal const val DIAMOND_KEY_AGSL = DIAMOND_COMMON + """
-uniform float2 uCenter;
-uniform float2 uSize;
-uniform float uRadius;
-uniform float uBezel;
-uniform float uThick;
-uniform float uLight;
-uniform float uPress;
-uniform float uDark;
-uniform float4 uTint;
-uniform float uSpec;
-
-// studio lighting seen along direction v: key softbox, fill, horizon glow
-float3 envDiamond(float3 v) {
-    float3 lk = normalize(float3(cos(uLight) * 0.55, sin(uLight) * 0.55, 0.62));
-    float3 lf = normalize(float3(-cos(uLight) * 0.5, -sin(uLight) * 0.5, 0.7));
-    float keyL = pow(max(dot(v, lk), 0.0), 14.0);
-    float fillL = pow(max(dot(v, lf), 0.0), 8.0) * 0.55;
-    float horizon = pow(1.0 - abs(v.z), 2.5) * 0.30;
-    float base = 0.10 + 0.16 * (0.5 + 0.5 * v.y);
-    float s = base + keyL + fillL + horizon;
-    return float3(s, s, s);
-}
-
-half4 main(float2 fc) {
-    float2 p = fc - uCenter;
-    float2 hs = 0.5 * uSize;
-    float d = sdRoundRect(p, hs, uRadius);
-    float cover = clamp(0.5 - d, 0.0, 1.0);
-    if (cover <= 0.0) {
-        return half4(0.0, 0.0, 0.0, 0.0);
-    }
-
-    float depth = max(-d, 0.0);
-    float2 g = float2(
-        sdRoundRect(p + float2(1.0, 0.0), hs, uRadius) - sdRoundRect(p - float2(1.0, 0.0), hs, uRadius),
-        sdRoundRect(p + float2(0.0, 1.0), hs, uRadius) - sdRoundRect(p - float2(0.0, 1.0), hs, uRadius));
-    float gLen = length(g);
-    float2 n2 = float2(0.0, -1.0);
-    if (gLen > 0.0001) {
-        n2 = g / gLen;
-    }
-
-    float bezel = max(uBezel * (1.0 + 0.3 * uPress), 1.0);
-    float xr = depth / bezel;
-    float k = clamp(uThick / 45.0, 0.2, 2.0);
-
-    // cut: 8 angular sectors (cut corners) and two rings (crown and table)
-    float secF = atan(n2.y, n2.x) / 0.7853982 + 0.5;
-    float sector = floor(secF);
-    float qa = sector * 0.7853982;
-    float2 qn = float2(cos(qa), sin(qa));
-    float edgeA = min(fract(secF), 1.0 - fract(secF));
-    float lineA = 1.0 - smoothstep(0.0, 0.06, edgeA);
-
-    float crown = 1.0 - step(0.5, xr);
-    float onBevel = 1.0 - step(1.0, xr);
-    float tilt = mix(0.12 + 0.10 * k, 0.42 + 0.30 * k, crown) * onBevel;
-    float3 N = normalize(float3(qn * sin(tilt), cos(tilt)));
-
-    float lineR = max(1.0 - smoothstep(0.0, 0.05, abs(xr - 0.5)), 1.0 - smoothstep(0.0, 0.05, abs(xr - 1.0)));
-    float seams = max(lineA * onBevel, lineR * (1.0 - step(1.05, xr)));
-
-    // refraction at the facet, one index per colour channel (diamond n = 2.42)
-    float3 inc = float3(0.0, 0.0, -1.0);
-    float nG = 2.42;
-    float nR = nG - 0.088;
-    float nB = nG + 0.088;
-    float3 tr = refract(inc, N, 1.0 / nR);
-    float3 tg = refract(inc, N, 1.0 / nG);
-    float3 tb = refract(inc, N, 1.0 / nB);
-    // the ray bounces inside (total internal reflection) and leaves upward
-    float3 er = normalize(float3(tr.x * 2.6, tr.y * 2.6, -tr.z));
-    float3 eg = normalize(float3(tg.x * 2.6, tg.y * 2.6, -tg.z));
-    float3 eb = normalize(float3(tb.x * 2.6, tb.y * 2.6, -tb.z));
-    float3 br = float3(envDiamond(er).r, envDiamond(eg).g, envDiamond(eb).b);
-
-    // surface reflection weighted by Fresnel (f0 of diamond is about 0.17)
-    float3 rf = reflect(inc, N);
-    float fr = fresnelSchlick(N.z, 0.17);
-    float3 rc = envDiamond(normalize(float3(rf.x * 2.0, rf.y * 2.0, rf.z)));
-
-    float2 l2 = float2(cos(uLight), sin(uLight));
-    float facing = dot(qn, l2);
-    float3 fire = spectrum(0.17 * sector + 0.55 * facing + 0.12 * xr + uLight * 0.25);
-    float bright = dot(br, float3(0.299, 0.587, 0.114));
-
-    float a1 = clamp(uTint.a * (1.0 + 0.8 * onBevel) * (1.0 + 0.35 * uPress), 0.0, 1.0);
-    float4 outc = float4(uTint.rgb * a1, a1);
-
-    float aDark = clamp((0.5 - 0.5 * facing) * 0.30 * onBevel, 0.0, 0.35);
-    outc = overLayer(float4(0.0, 0.0, 0.0, aDark), outc);
-
-    float region = mix(0.30, 1.0, onBevel);
-    float3 addC = (br * 0.55 + fire * (0.20 + 0.50 * bright) * 0.5 + fr * rc * 0.6) * region;
-    addC = clamp(addC, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0)) * 0.55;
-    float aL = max(addC.r, max(addC.g, addC.b));
-    outc = overLayer(float4(addC, aL), outc);
-
-    float lineI = seams * (0.20 + 0.55 * max(facing, 0.0)) * uSpec;
-    outc = overLayer(float4(lineI, lineI, lineI, lineI), outc);
-
-    float rim = (1.0 - clamp(depth / 1.6, 0.0, 1.0)) * (0.35 + 0.65 * max(facing, 0.0)) * uSpec * (0.7 + 0.3 * uDark);
-    outc = overLayer(float4(rim, rim, rim, rim), outc);
-
-    float3 hv = normalize(normalize(float3(cos(uLight) * 0.55, sin(uLight) * 0.55, 0.62)) + float3(0.0, 0.0, 1.0));
-    float glint = pow(max(dot(N, hv), 0.0), 60.0) * onBevel * uSpec * (1.0 + 0.8 * uPress);
-    glint = clamp(glint, 0.0, 1.0);
-    float3 gc = mix(float3(1.0, 1.0, 1.0), fire, 0.5);
-    outc = overLayer(float4(gc * glint, glint), outc);
-
-    outc = outc * cover;
-    return half4(outc);
-}
-"""
-
-internal const val DIAMOND_PANEL_AGSL = DIAMOND_COMMON + """
-uniform float2 uCenter;
-uniform float2 uSize;
-uniform float uRadius;
-uniform float uBezel;
-uniform float uLight;
-uniform float uDark;
-uniform float4 uTint;
-uniform float uCell;
-uniform float uSpec;
 
 // nearest two feature points of a jittered grid: xy = cell id, z = F1, w = F2
 float4 voronoi(float2 x) {
@@ -259,6 +123,151 @@ float4 voronoi(float2 x) {
     return float4(mid.x, mid.y, sqrt(md), sqrt(md2));
 }
 
+// The crystal panel behind the keys, as a brightness field. The panel draws it
+// directly, the keys look at it through their cut facets (that is the refraction).
+float3 backdrop(float2 pos, float cell, float la) {
+    float4 vv = voronoi(pos / cell);
+    float2 h = hash22(vv.xy);
+    float ang = h.x * 6.2831853;
+    float tilt = 0.10 + 0.50 * h.y;
+    float3 n = normalize(float3(cos(ang) * tilt, sin(ang) * tilt, 1.0));
+    float3 l3 = normalize(float3(cos(la) * 0.8, sin(la) * 0.8, 0.6));
+    float diff = clamp(dot(n, l3), 0.0, 1.0);
+    float seam = 1.0 - smoothstep(0.0, 0.04, vv.w - vv.z);
+    float v = 0.5 + (diff - 0.55) * 0.9 + seam * 0.35;
+    return float3(v, v, v);
+}
+"""
+
+internal const val DIAMOND_KEY_AGSL = DIAMOND_COMMON + """
+uniform float2 uCenter;
+uniform float2 uSize;
+uniform float uRadius;
+uniform float uBezel;
+uniform float uThick;
+uniform float uLight;
+uniform float uPress;
+uniform float uDark;
+uniform float4 uTint;
+uniform float uSpec;
+uniform float2 uOrigin;
+uniform float uCell;
+
+half4 main(float2 fc) {
+    float2 p = fc - uCenter;
+    float2 hs = 0.5 * uSize;
+    float d = sdRoundRect(p, hs, uRadius);
+    float cover = clamp(0.5 - d, 0.0, 1.0);
+    if (cover <= 0.0) {
+        return half4(0.0, 0.0, 0.0, 0.0);
+    }
+
+    float depth = max(-d, 0.0);
+    float2 g = float2(
+        sdRoundRect(p + float2(1.0, 0.0), hs, uRadius) - sdRoundRect(p - float2(1.0, 0.0), hs, uRadius),
+        sdRoundRect(p + float2(0.0, 1.0), hs, uRadius) - sdRoundRect(p - float2(0.0, 1.0), hs, uRadius));
+    float gLen = length(g);
+    float2 n2 = float2(0.0, -1.0);
+    if (gLen > 0.0001) {
+        n2 = g / gLen;
+    }
+
+    // narrow cut bevel: crown (outer half) and table (inner half), flat table in the middle
+    float m = min(uSize.x, uSize.y);
+    float bezel = max(min(uBezel, 0.20 * m) * (1.0 + 0.25 * uPress), 1.0);
+    float xr = depth / bezel;
+    float k = clamp(uThick / 45.0, 0.2, 2.0);
+    float crown = 1.0 - step(0.5, xr);
+    float onBevel = 1.0 - step(1.0, xr);
+
+    // 8 flat faces around the key (cut corners)
+    float secF = atan(n2.y, n2.x) / 0.7853982 + 0.5;
+    float sector = floor(secF);
+    float qa = sector * 0.7853982;
+    float2 qn = float2(cos(qa), sin(qa));
+    float edgeA = min(fract(secF), 1.0 - fract(secF));
+    float lineA = 1.0 - smoothstep(0.0, 0.035, edgeA);
+    float lineR = max(1.0 - smoothstep(0.0, 0.035, abs(xr - 0.5)), 1.0 - smoothstep(0.0, 0.035, abs(xr - 1.0)));
+    float seams = max(lineA * onBevel, lineR * (1.0 - step(1.05, xr)));
+
+    float tilt = mix(0.10 + 0.08 * k, 0.34 + 0.22 * k, crown) * onBevel;
+    float3 N = normalize(float3(qn * sin(tilt), cos(tilt)));
+
+    // Snell refraction on the facet, one index per colour channel (diamond n = 2.42)
+    float3 inc = float3(0.0, 0.0, -1.0);
+    float3 tr = refract(inc, N, 1.0 / 2.33);
+    float3 tg = refract(inc, N, 1.0 / 2.42);
+    float3 tb = refract(inc, N, 1.0 / 2.51);
+    float depthPx = uThick * 0.9;
+    float2 offR = tr.xy / max(-tr.z, 0.2) * depthPx;
+    float2 offG = tg.xy / max(-tg.z, 0.2) * depthPx;
+    float2 offB = tb.xy / max(-tb.z, 0.2) * depthPx;
+    // the table is a very weak lens
+    float2 mag = -p * 0.07 * (1.0 - onBevel);
+
+    // what the key shows: the crystal panel behind it, bent by the facets
+    float2 pos = fc + uOrigin;
+    float3 base = backdrop(pos, uCell, uLight);
+    float3 seen = base;
+    if (onBevel > 0.5) {
+        seen = float3(
+            backdrop(pos + offR, uCell, uLight).r,
+            backdrop(pos + offG, uCell, uLight).g,
+            backdrop(pos + offB, uCell, uLight).b);
+    } else {
+        seen = backdrop(pos + mag, uCell, uLight);
+    }
+    float3 delta = seen - base;
+
+    float a1 = clamp(uTint.a * (1.0 + 0.5 * onBevel) * (1.0 + 0.3 * uPress), 0.0, 1.0);
+    float4 outc = float4(uTint.rgb * a1, a1);
+
+    // light on the facet: bright faces toward the light, dark faces away
+    float3 l3 = normalize(float3(cos(uLight) * 0.8, sin(uLight) * 0.8, 0.6));
+    float facetShade = (clamp(dot(N, l3), 0.0, 1.0) - 0.62) * onBevel;
+    float lumD = dot(delta, float3(0.299, 0.587, 0.114));
+    float aDark = clamp(max(-lumD, 0.0) * 0.30 + max(-facetShade, 0.0) * 0.28, 0.0, 0.40);
+    outc = overLayer(float4(0.0, 0.0, 0.0, aDark), outc);
+
+    float3 addC = max(delta, float3(0.0, 0.0, 0.0)) * 0.26 + float3(1.0, 1.0, 1.0) * (max(facetShade, 0.0) * 0.30);
+    // soft sheen on the flat table
+    float sheen = clamp(1.0 - length(p - float2(-0.25 * uSize.x, -0.30 * uSize.y)) / (0.65 * uSize.y), 0.0, 1.0);
+    addC += float3(1.0, 1.0, 1.0) * (sheen * sheen * 0.05 * (1.0 - onBevel));
+    addC = clamp(addC, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
+    float aL = max(addC.r, max(addC.g, addC.b));
+    outc = overLayer(float4(addC, aL), outc);
+
+    float2 l2 = float2(cos(uLight), sin(uLight));
+    float facing = dot(qn, l2);
+    float lineI = seams * (0.10 + 0.30 * max(facing, 0.0)) * uSpec;
+    outc = overLayer(float4(lineI, lineI, lineI, lineI), outc);
+
+    float rim = (1.0 - clamp(depth / 1.4, 0.0, 1.0)) * (0.30 + 0.70 * max(facing, 0.0)) * uSpec * (0.7 + 0.3 * uDark);
+    outc = overLayer(float4(rim, rim, rim, rim), outc);
+
+    float3 hv = normalize(l3 + float3(0.0, 0.0, 1.0));
+    float glint = pow(max(dot(N, hv), 0.0), 80.0) * onBevel * uSpec * (1.0 + 0.8 * uPress);
+    glint = clamp(glint, 0.0, 1.0);
+    float3 fire = spectrum(0.17 * sector + 0.55 * facing + uLight * 0.25);
+    float3 gc = mix(float3(1.0, 1.0, 1.0), fire, 0.25);
+    outc = overLayer(float4(gc * glint, glint), outc);
+
+    outc = outc * cover;
+    return half4(outc);
+}
+"""
+
+internal const val DIAMOND_PANEL_AGSL = DIAMOND_COMMON + """
+uniform float2 uCenter;
+uniform float2 uSize;
+uniform float uRadius;
+uniform float uBezel;
+uniform float uLight;
+uniform float uDark;
+uniform float4 uTint;
+uniform float uCell;
+uniform float uSpec;
+
 half4 main(float2 fc) {
     float2 p = fc - uCenter;
     // rounded top corners, square bottom: the rectangle is extended below the bounds
@@ -271,30 +280,26 @@ half4 main(float2 fc) {
     }
     float depth = max(-d, 0.0);
 
-    // crystal facets: every Voronoi cell is a flat face with its own tilt
-    float2 uv = (p + 0.5 * uSize) / uCell;
-    float4 vv = voronoi(uv);
+    // crystal facets: the same field the keys look through
+    float v = backdrop(fc, uCell, uLight).r;
+    float aLight = max(v - 0.5, 0.0) * 0.22 * (0.7 + 0.3 * uSpec) * (1.0 + 0.3 * uDark);
+    float aDark = max(0.5 - v, 0.0) * 0.24;
+
+    // rare glints on facets that face the light, they move with the tilt of the phone
+    float4 vv = voronoi(fc / uCell);
     float2 h = hash22(vv.xy);
     float ang = h.x * 6.2831853;
     float tilt = 0.10 + 0.50 * h.y;
     float3 N = normalize(float3(cos(ang) * tilt, sin(ang) * tilt, 1.0));
     float3 L3 = normalize(float3(cos(uLight) * 0.8, sin(uLight) * 0.8, 0.6));
     float3 H = normalize(L3 + float3(0.0, 0.0, 1.0));
-    float diff = clamp(dot(N, L3), 0.0, 1.0);
-    float shade = diff - 0.55;
-    float aLight = max(shade, 0.0) * 0.20 * (0.7 + 0.3 * uSpec) * (1.0 + 0.3 * uDark);
-    float aDark = max(-shade, 0.0) * 0.22;
-
-    float seam = 1.0 - smoothstep(0.0, 0.045, vv.w - vv.z);
-    float seamI = seam * (0.07 + 0.10 * diff);
-
-    float spk = pow(max(dot(N, H), 0.0), 110.0);
-    float rare = smoothstep(0.35, 1.0, hash22(vv.xy + float2(7.7, 3.1)).x);
-    float glint = clamp(spk * rare * uSpec * 1.4, 0.0, 1.0);
+    float spk = pow(max(dot(N, H), 0.0), 140.0);
+    float rare = smoothstep(0.45, 1.0, hash22(vv.xy + float2(7.7, 3.1)).x);
+    float glint = clamp(spk * rare * uSpec, 0.0, 1.0);
     float3 fire = spectrum(h.x * 2.0 + dot(N.xy, float2(cos(uLight), sin(uLight))) * 1.6);
-    float3 gc = mix(float3(1.0, 1.0, 1.0), fire, 0.55);
+    float3 gc = mix(float3(1.0, 1.0, 1.0), fire, 0.30);
 
-    // bevel along the outer edge: 12 flat segments with spectral rim light
+    // bevel along the outer edge: 12 flat segments, almost white rim light
     float2 g = float2(
         sdRoundRect(q + float2(1.0, 0.0), hs, uRadius) - sdRoundRect(q - float2(1.0, 0.0), hs, uRadius),
         sdRoundRect(q + float2(0.0, 1.0), hs, uRadius) - sdRoundRect(q - float2(0.0, 1.0), hs, uRadius));
@@ -309,16 +314,15 @@ half4 main(float2 fc) {
     float facing = dot(float2(cos(qa), sin(qa)), float2(cos(uLight), sin(uLight)));
     float bz = max(uBezel, 1.0);
     float rimBand = 1.0 - smoothstep(0.0, bz, depth);
-    float rimLine = 1.0 - smoothstep(0.0, 1.5, depth);
+    float rimLine = 1.0 - smoothstep(0.0, 1.4, depth);
     float3 rimFire = spectrum(sector * 0.11 + uLight * 0.2);
-    float rimI = (rimBand * 0.14 + rimLine * 0.30) * (0.25 + 0.75 * max(facing, 0.0)) * uSpec;
+    float rimI = (rimBand * 0.07 + rimLine * 0.22) * (0.25 + 0.75 * max(facing, 0.0)) * uSpec;
 
     float a1 = uTint.a;
     float4 outc = float4(uTint.rgb * a1, a1);
     outc = overLayer(float4(0.0, 0.0, 0.0, aDark), outc);
     outc = overLayer(float4(aLight, aLight, aLight, aLight), outc);
-    outc = overLayer(float4(seamI, seamI, seamI, seamI), outc);
-    float3 rc = mix(float3(1.0, 1.0, 1.0), rimFire, 0.45) * rimI;
+    float3 rc = mix(float3(1.0, 1.0, 1.0), rimFire, 0.12) * rimI;
     outc = overLayer(float4(rc, rimI), outc);
     outc = overLayer(float4(gc * glint, glint), outc);
     outc = outc * cover;
@@ -337,7 +341,8 @@ internal object DiamondShaders {
     }
 }
 
-// Алмазная клавиша: огранённая кромка, дисперсия, блики
+// Алмазная клавиша. Чтобы преломлять тот же кристалл, что нарисован на панели,
+// ей нужно знать, где она стоит относительно панели (anchor и panelRoot).
 internal class DiamondKeyDrawable(
     private val tint: Int,
     private val radiusPx: Float,
@@ -345,10 +350,18 @@ internal class DiamondKeyDrawable(
     private val thickPx: Float,
     private val dark: Boolean,
     private val fixedPress: Float = -1f,
-    private val specMul: Float = 1f
+    private val specMul: Float = 1f,
+    private val cellPx: Float = 200f
 ) : Drawable() {
+    var anchor: View? = null
+    var panelRoot: View? = null
+    var fixedOx = 0f
+    var fixedOy = 0f
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
+    private val locA = IntArray(2)
+    private val locR = IntArray(2)
     private var press = 0f
     private var targetPress = 0f
     private var anim: ValueAnimator? = null
@@ -382,6 +395,16 @@ internal class DiamondKeyDrawable(
         val m = minOf(w, h)
         val r = minOf(radiusPx, m / 2f)
         try {
+            var ox = fixedOx
+            var oy = fixedOy
+            val a = anchor
+            val root = panelRoot
+            if (a != null && root != null) {
+                a.getLocationInWindow(locA)
+                root.getLocationInWindow(locR)
+                ox = (locA[0] - locR[0]).toFloat()
+                oy = (locA[1] - locR[1]).toFloat()
+            }
             sh.setFloatUniform("uCenter", b.exactCenterX(), b.exactCenterY())
             sh.setFloatUniform("uSize", w, h)
             sh.setFloatUniform("uRadius", r)
@@ -396,6 +419,8 @@ internal class DiamondKeyDrawable(
                 Color.blue(tint) / 255f, Color.alpha(tint) / 255f
             )
             sh.setFloatUniform("uSpec", (if (dark) 1f else 0.85f) * specMul)
+            sh.setFloatUniform("uOrigin", ox, oy)
+            sh.setFloatUniform("uCell", cellPx)
             paint.shader = sh
             rect.set(b)
             c.drawRoundRect(rect, r, r, paint)
@@ -413,7 +438,7 @@ internal class DiamondKeyDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
-// Фон всей клавиатуры: кристалл с гранями, бликами и радужной кромкой
+// Фон всей клавиатуры: кристалл с гранями, бликами и светлой кромкой
 internal class DiamondPanelDrawable(
     private val tint: Int,
     private val radiusPx: Float,
