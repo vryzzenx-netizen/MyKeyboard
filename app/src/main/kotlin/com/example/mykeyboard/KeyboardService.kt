@@ -117,6 +117,7 @@ class KeyboardService : InputMethodService() {
     private var hapStrengthPct = 100      // сила вибрации
     private var hintsOn = true            // подсказки в углах клавиш
     private var glassStyle = 0            // 0 обычное стекло, 1 алмаз
+    private var pendingDiamond: DiamondKeyDrawable? = null
     private var settingsSig = ""
 
     // всплывающее окно для частиц и режим координат всплывающих окон
@@ -418,7 +419,7 @@ class KeyboardService : InputMethodService() {
         val r = dp(24).toFloat()
         if (diamondActive()) {
             return DiamondPanelDrawable(
-                bgColor, r, dp(54).toFloat(), dp(14).toFloat(), night, glassSpec / 50f
+                bgColor, r, dp(72).toFloat(), dp(14).toFloat(), night, glassSpec / 50f
             )
         }
         return GradientDrawable().apply {
@@ -1033,6 +1034,12 @@ class KeyboardService : InputMethodService() {
         } else {
             keyBg(normal, pressed, vIn)
         }
+        // алмазная клавиша должна знать своё место на панели, чтобы преломлять тот же кристалл
+        pendingDiamond?.let {
+            it.anchor = this
+            it.panelRoot = root
+        }
+        pendingDiamond = null
         setPadding(0, 0, 0, 0)
         // Клавиша занимает всю свою ячейку: между клавишами нет промежутков.
         layoutParams = LinearLayout.LayoutParams(0, dp(heightDp), weight)
@@ -1140,9 +1147,11 @@ class KeyboardService : InputMethodService() {
     private fun glassFace(style: Style, vIn: Int): Drawable {
         if (diamondActive()) {
             val dm = DiamondKeyDrawable(
-                glassTint(style), dp(keyRadius + 3).toFloat(), dp(9).toFloat(),
-                dp(15).toFloat() * glassThick / 50f, night, -1f, glassSpec / 50f
+                glassTint(style), dp(keyRadius + 3).toFloat(), dp(6).toFloat(),
+                dp(15).toFloat() * glassThick / 50f, night, -1f, glassSpec / 50f,
+                dp(72).toFloat()
             )
+            pendingDiamond = dm
             return InsetDrawable(dm, dp(keyGapH), dp(vIn), dp(keyGapH), dp(vIn))
         }
         val glass = LiquidGlassDrawable(
@@ -1432,10 +1441,16 @@ class KeyboardService : InputMethodService() {
                         gravity = Gravity.CENTER
                         setTextColor(textColor)
                         background = if (diamondActive()) {
-                            DiamondKeyDrawable(
-                                glassTint(Style.LIGHT), dp(18).toFloat(), dp(12).toFloat(),
-                                dp(26).toFloat() * glassThick / 50f, night, 1f, glassSpec / 50f
+                            val rl = IntArray(2)
+                            root.getLocationOnScreen(rl)
+                            val dl = DiamondKeyDrawable(
+                                glassTint(Style.LIGHT), dp(18).toFloat(), dp(8).toFloat(),
+                                dp(26).toFloat() * glassThick / 50f, night, 1f, glassSpec / 50f,
+                                dp(72).toFloat()
                             )
+                            dl.fixedOx = (lx - rl[0]).toFloat()
+                            dl.fixedOy = (ly - rl[1]).toFloat()
+                            dl
                         } else {
                             LiquidGlassDrawable(
                                 glassTint(Style.LIGHT), dp(18).toFloat(), dp(12).toFloat(),
